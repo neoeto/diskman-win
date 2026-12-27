@@ -5,6 +5,7 @@ import QtQuick.Dialogs
 
 ColumnLayout {
     id: page
+    objectName: "analysisPage"
     required property color surface
     required property color outline
     required property color ink
@@ -13,6 +14,17 @@ ColumnLayout {
     required property bool dark
     property string initialPath: ""
     property string selectedFile: ""
+    property int selectedRow: -1
+    property int listHoverRow: -1
+    property bool sunburstMode: false
+    function selectEntry(index, path) {
+        selectedRow = index
+        selectedFile = path
+    }
+    Connections {
+        target: scanModel
+        function onModelReset() { page.selectedRow = -1; page.listHoverRow = -1; page.selectedFile = "" }
+    }
     spacing: 12
     onInitialPathChanged: if (!scanModel.busy && initialPath.length) pathInput.text = initialPath
 
@@ -136,16 +148,63 @@ ColumnLayout {
             onClicked: { page.selectedFile = ""; scanModel.showLargest(!scanModel.largest) }
         }
     }
+    SplitView {
+        id: workspace
+        Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 120
+        orientation: Qt.Horizontal
+        handle: Rectangle {
+            implicitWidth: 7; implicitHeight: 7; color: SplitHandle.hovered || SplitHandle.pressed ? page.accent : "transparent"
+            radius: 3
+        }
+        Rectangle {
+            visible: !scanModel.largest
+            SplitView.minimumWidth: 220
+            SplitView.preferredWidth: workspace.width * 0.57
+            radius: 9; color: page.surface; border.color: page.outline; clip: true
+            ColumnLayout {
+                anchors.fill: parent; anchors.margins: 10; spacing: 7
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 4
+                    Text { text: "空间分布"; color: page.ink; font.pixelSize: 14; font.weight: Font.DemiBold; Layout.fillWidth: true; elide: Text.ElideRight }
+                    PrimaryButton { text: "矩形树图"; secondary: page.sunburstMode; implicitHeight: 30; leftPadding: 8; rightPadding: 8; onClicked: page.sunburstMode = false }
+                    PrimaryButton { text: "旭日图"; secondary: !page.sunburstMode; implicitHeight: 30; leftPadding: 8; rightPadding: 8; onClicked: page.sunburstMode = true }
+                }
+                Item {
+                    Layout.fillWidth: true; Layout.fillHeight: true
+                    AnalysisChart {
+                        id: chartView
+                        anchors.fill: parent
+                        surface: page.surface; outline: page.outline; ink: page.ink; muted: page.muted; accent: page.accent; dark: page.dark
+                        chartData: scanModel.treemap; sunburst: page.sunburstMode; allocated: scanModel.allocatedMode
+                        selectedRow: page.selectedRow; listHoverRow: page.listHoverRow
+                        onSelected: (row, nodeId, path) => { page.selectEntry(row,path); entries.positionViewAtIndex(row,ListView.Contain) }
+                        onOpened: nodeId => scanModel.openNode(nodeId)
+                    }
+                    Text {
+                        anchors.centerIn: parent; width: Math.max(0,parent.width-12); horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+                        visible: scanModel.treemap.length === 0
+                        text: scanModel.busy ? "正在扫描…" : scanModel.hasResults ? "当前目录没有可视化的非零大小项目" : "选择目录开始空间分析"
+                        color: page.muted; font.pixelSize: 13
+                    }
+                }
+                Text { text: "单击定位列表 · 双击进入目录 · 悬停查看详情"; color: page.muted; font.pixelSize: 11; Layout.fillWidth: true; elide: Text.ElideRight }
+            }
+        }
     Rectangle {
-        Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 88
+        SplitView.fillWidth: true; SplitView.minimumWidth: 260; SplitView.preferredWidth: Math.max(290, workspace.width * 0.43)
         radius: 9; color: page.surface; border.color: page.outline; clip: true
         ColumnLayout {
             anchors.fill: parent; anchors.margins: 7; spacing: 2
             RowLayout {
+                Layout.fillWidth: true; Layout.leftMargin: 9; Layout.rightMargin: 9
+                Text { text: scanModel.largest ? "大文件列表" : "文件夹与文件"; color: page.ink; font.pixelSize: 14; font.weight: Font.DemiBold; Layout.fillWidth: true; elide: Text.ElideRight }
+                Text { text: scanModel.count + " 项"; color: page.muted; font.pixelSize: 11 }
+            }
+            RowLayout {
                 Layout.fillWidth: true; Layout.leftMargin: 9; Layout.rightMargin: 13
                 Text { text: "名称"; color: page.muted; font.pixelSize: 12; Layout.fillWidth: true }
-                Text { text: "占比"; color: page.muted; font.pixelSize: 12; Layout.preferredWidth: 90; horizontalAlignment: Text.AlignRight }
-                Text { text: scanModel.allocatedMode ? "已知分配 ↓" : "逻辑大小 ↓"; color: page.muted; font.pixelSize: 12; Layout.preferredWidth: 110; horizontalAlignment: Text.AlignRight }
+                Text { text: "占比"; color: page.muted; font.pixelSize: 12; Layout.preferredWidth: 46; horizontalAlignment: Text.AlignRight }
+                Text { text: scanModel.allocatedMode ? "已知分配 ↓" : "逻辑大小 ↓"; color: page.muted; font.pixelSize: 12; Layout.preferredWidth: 85; horizontalAlignment: Text.AlignRight }
             }
             Rectangle { height: 1; color: page.outline; Layout.fillWidth: true }
             ListView {
@@ -156,6 +215,7 @@ ColumnLayout {
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                 delegate: Rectangle {
                     id: row
+                    required property int index
                     required property var nodeId
                     required property string entryName
                     required property bool isDirectory
@@ -165,9 +225,13 @@ ColumnLayout {
                     required property string entryNote
                     width: Math.max(0, entries.width - 9)
                     height: scanModel.largest ? 51 : 36; radius: 5
-                    color: hover.hovered || activeFocus ? (page.dark ? "#303746" : "#eaf1fc") : "transparent"
+                    color: page.selectedRow === index || chartView.hoveredRow === index || hover.hovered ? (page.dark ? "#303746" : "#eaf1fc") : "transparent"
+                    Rectangle { width: 3; height: parent.height - 8; anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; radius: 2; color: page.accent; visible: page.selectedRow === row.index }
                     activeFocusOnTab: true
-                    HoverHandler { id: hover }
+                    HoverHandler { id: hover; onHoveredChanged: {
+                        if (hovered) page.listHoverRow = row.index
+                        else if (page.listHoverRow === row.index) page.listHoverRow = -1
+                    } }
                     RowLayout {
                         anchors.fill: parent; anchors.leftMargin: 9; anchors.rightMargin: 9; spacing: 8
                         Rectangle {
@@ -181,19 +245,18 @@ ColumnLayout {
                             Text { visible: scanModel.largest; text: row.entryPath; color: page.muted; font.pixelSize: 10; elide: Text.ElideMiddle; Layout.fillWidth: true }
                         }
                         Rectangle {
-                            width: 50; height: 5; radius: 2; color: page.outline
+                            visible: entries.width >= 400; width: 40; height: 5; radius: 2; color: page.outline
                             Rectangle { height: parent.height; radius: 2; width: parent.width * Math.min(1, row.entryRatio); color: page.accent }
                         }
                         Text { text: (row.entryRatio * 100).toFixed(1) + "%"; color: page.muted; font.pixelSize: 11; Layout.preferredWidth: 45; horizontalAlignment: Text.AlignRight }
-                        Text { text: row.entrySize; color: page.ink; font.pixelSize: 13; Layout.preferredWidth: 110; horizontalAlignment: Text.AlignRight }
+                        Text { text: row.entrySize; color: page.ink; font.pixelSize: 13; Layout.preferredWidth: 85; horizontalAlignment: Text.AlignRight }
                     }
-                    TapHandler { onTapped: {
-                        row.forceActiveFocus()
-                        if (row.isDirectory) { page.selectedFile = ""; scanModel.openNode(row.nodeId) }
-                        else page.selectedFile = row.entryPath
-                    } }
-                    Keys.onReturnPressed: if (row.isDirectory) scanModel.openNode(row.nodeId); else page.selectedFile = row.entryPath
-                    ToolTip.visible: hover.hovered
+                    TapHandler {
+                        onTapped: { row.forceActiveFocus(); page.selectEntry(row.index, row.entryPath) }
+                        onDoubleTapped: if (row.isDirectory) scanModel.openNode(row.nodeId)
+                    }
+                    Keys.onReturnPressed: if (row.isDirectory) scanModel.openNode(row.nodeId); else page.selectEntry(row.index, row.entryPath)
+                    ToolTip.visible: hover.hovered && page.listHoverRow === row.index
                     ToolTip.delay: 800
                     ToolTip.text: entryPath + "\n" + entryNote
                 }
@@ -206,40 +269,11 @@ ColumnLayout {
             }
         }
     }
+    }
     Text {
         visible: page.selectedFile.length > 0
         text: page.selectedFile; color: page.muted; font.pixelSize: 11
         Layout.fillWidth: true; elide: Text.ElideMiddle
-    }
-    Rectangle {
-        id: map
-        visible: scanModel.treemap.length > 0 && !scanModel.largest
-        Layout.fillWidth: true
-        Layout.preferredHeight: Math.min(166, page.height * 0.25)
-        radius: 7; color: page.surface; clip: true; border.color: page.outline
-        property var colors: ["#2563eb", "#0e7490", "#64748b", "#7c3aed", "#0d9488", "#b45309"]
-        Repeater {
-            model: scanModel.treemap
-            delegate: Rectangle {
-                id: tile
-                required property var modelData
-                x: modelData.x * map.width + 1
-                y: modelData.y * map.height + 1
-                width: Math.max(0, modelData.w * map.width - 2)
-                height: Math.max(0, modelData.h * map.height - 2)
-                radius: 3; clip: true; color: map.colors[modelData.colorIndex]
-                opacity: mapHover.hovered ? 0.84 : 1
-                Column {
-                    anchors.fill: parent; anchors.margins: 6; spacing: 2
-                    Text { visible: tile.width > 60 && tile.height > 27; width: parent.width; text: tile.modelData.name; color: "white"; font.pixelSize: 11; elide: Text.ElideRight }
-                    Text { visible: tile.width > 72 && tile.height > 43; text: tile.modelData.size; color: "white"; font.pixelSize: 10 }
-                }
-                HoverHandler { id: mapHover }
-                ToolTip.visible: mapHover.hovered && tile.width > 0 && tile.height > 0
-                ToolTip.text: modelData.name + " · " + modelData.size
-                TapHandler { onTapped: if (tile.modelData.directory) scanModel.openNode(tile.modelData.nodeId) }
-            }
-        }
     }
     Text {
         text: scanModel.allocationSummary

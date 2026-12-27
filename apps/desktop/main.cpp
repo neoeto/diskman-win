@@ -11,6 +11,34 @@
 #include <QDir>
 #include <QFile>
 #include <QTemporaryDir>
+#include <QJSValue>
+#include <cmath>
+
+namespace {
+// Drive the same chart hit-test used by the pointer, without moving the user's cursor.
+bool hoverFirstChartRegion(QObject* chart, bool sunburst) {
+    const auto value = chart->property("marks");
+    const auto js = value.value<QJSValue>();
+    if (!js.isArray() || js.property("length").toInt() == 0) {
+        qWarning() << "No chart marks" << js.isArray() << js.property("length").toInt()
+                   << chart->property("width") << chart->property("height");
+        return false;
+    }
+    const auto mark = js.property(0);
+    const auto get = [&mark](const char* key) { return mark.property(key).toNumber(); };
+    double x = get("x") + get("w") / 2, y = get("y") + 10;
+    if (sunburst) {
+        const auto a = (get("a") + get("b")) / 2;
+        const auto r = (get("r0") + get("r1")) / 2;
+        x = get("cx") + std::cos(a) * r;
+        y = get("cy") + std::sin(a) * r;
+    } else y = get("y") + std::min(10.0, get("h") / 2);
+    const auto invoked = QMetaObject::invokeMethod(chart, "move", Q_ARG(QVariant, QVariant(x)), Q_ARG(QVariant, QVariant(y)));
+    const auto hovered = chart->property("hoveredRow").toInt();
+    if (!invoked || hovered < 0) qWarning() << "Chart hover failed" << invoked << hovered << x << y;
+    return invoked && hovered >= 0;
+}
+}
 
 int main(int argc, char* argv[]) {
     QGuiApplication app(argc, argv);
@@ -97,13 +125,25 @@ int main(int argc, char* argv[]) {
                 if (!scans.allocatedMode() || scans.count() != directories) { app.exit(7); return; }
             }
             QTimer::singleShot(400, &app, [window, &app, args] {
-                if (args.size() >= 4 && !window->grabWindow().save(args[3])) {
-                    qWarning() << "Unable to save smoke-test screenshot";
-                    app.exit(6);
-                } else {
-                    qInfo() << "DiskMan analysis smoke test passed";
-                    app.exit(0);
-                }
+                // Hidden smoke-test windows may defer polish until the first grab.
+                window->grabWindow();
+                auto* chart = window->findChild<QObject*>("analysisChart");
+                auto* page = window->findChild<QObject*>("analysisPage");
+                if (!chart || !page || !hoverFirstChartRegion(chart, false)) { qWarning() << "Chart/page available:" << bool(chart) << bool(page); app.exit(15); return; }
+                QTimer::singleShot(400, &app, [window, chart, page, &app, args] {
+                    if (!chart->property("tooltipReady").toBool()) { app.exit(16); return; }
+                    if (args.size() >= 4 && !window->grabWindow().save(args[3])) { app.exit(6); return; }
+                    page->setProperty("sunburstMode", true);
+                    QTimer::singleShot(150, &app, [window, chart, &app, args] {
+                        if (!chart->property("sunburst").toBool() || !hoverFirstChartRegion(chart, true)) { app.exit(17); return; }
+                        QTimer::singleShot(400, &app, [window, chart, &app, args] {
+                            if (!chart->property("tooltipReady").toBool()) { app.exit(18); return; }
+                            if (args.size() >= 5 && !window->grabWindow().save(args[4])) { app.exit(6); return; }
+                            qInfo() << "DiskMan analysis smoke test passed (treemap, sunburst, hover hints)";
+                            app.exit(0);
+                        });
+                    });
+                });
             });
         });
         QTimer::singleShot(0, &app, [&scans, args] { scans.startScan(args[2]); });

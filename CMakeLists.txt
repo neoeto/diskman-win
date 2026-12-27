@@ -46,6 +46,7 @@ if(DISKMAN_BUILD_DESKTOP)
     )
     set_source_files_properties(ui/qml/Main.qml PROPERTIES QT_RESOURCE_ALIAS Main.qml)
     set_source_files_properties(ui/qml/AnalysisPage.qml PROPERTIES QT_RESOURCE_ALIAS AnalysisPage.qml)
+    set_source_files_properties(ui/qml/AnalysisChart.qml PROPERTIES QT_RESOURCE_ALIAS AnalysisChart.qml)
     set_source_files_properties(ui/qml/CleanupPage.qml PROPERTIES QT_RESOURCE_ALIAS CleanupPage.qml)
     qt_add_qml_module(DiskMan
         URI DiskMan
@@ -53,6 +54,7 @@ if(DISKMAN_BUILD_DESKTOP)
         QML_FILES
             ui/qml/Main.qml
             ui/qml/AnalysisPage.qml
+            ui/qml/AnalysisChart.qml
             ui/qml/CleanupPage.qml
     )
     target_include_directories(DiskMan PRIVATE ui/models)

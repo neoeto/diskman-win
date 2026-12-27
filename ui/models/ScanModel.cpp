@@ -190,15 +190,56 @@ void ScanModel::updateTreemap() {
     }
     if (other > 0) cells.push_back({diskman::noNode, other, QStringLiteral("其他")});
     if (cells.empty()) return;
+    const auto directoryTotal = static_cast<double>(snapshot_->size(current_, allocated_));
+    auto details = [&](diskman::NodeId id, double bytes, const QString& name) {
+        QVariantMap result{{"nodeId", id}, {"name", name}, {"bytes", bytes},
+            {"ratio", directoryTotal > 0 ? bytes / directoryTotal : 0.0},
+            {"size", sizeText(static_cast<std::uint64_t>(bytes))},
+            {"directory", false}, {"aggregate", id == diskman::noNode}};
+        if (id != diskman::noNode) {
+            const auto& entry = snapshot_->nodes[id];
+            result["directory"] = entry.directory;
+            result["path"] = QString::fromStdWString(snapshot_->path(id));
+            result["logicalSize"] = sizeText(entry.bytes);
+            result["allocatedSize"] = allocationText(entry);
+            result["size"] = allocated_ ? allocationText(entry) : sizeText(entry.bytes);
+        }
+        return result;
+    };
     // Balanced binary partition: area is proportional to the selected metric.
     std::function<void(std::size_t,std::size_t,double,double,double,double)> layout;
     layout = [&](std::size_t begin, std::size_t end, double x, double y, double w, double h) {
         if (end - begin == 1) {
             const auto& c = cells[begin];
-            treemap_.append(QVariantMap{{"nodeId", c.id}, {"name", c.name},
-                {"size", allocated_ && c.id != diskman::noNode ? allocationText(snapshot_->nodes[c.id]) : sizeText(static_cast<std::uint64_t>(c.bytes))},
-                {"directory", c.id != diskman::noNode && snapshot_->nodes[c.id].directory},
-                {"x", x}, {"y", y}, {"w", w}, {"h", h}, {"colorIndex", static_cast<int>(begin % 6)}});
+            auto cell = details(c.id, c.bytes, c.name);
+            cell["x"] = x; cell["y"] = y; cell["w"] = w; cell["h"] = h;
+            cell["colorIndex"] = static_cast<int>(begin % 6);
+            cell["row"] = c.id == diskman::noNode ? -1 : static_cast<int>(std::find(rows_.begin(), rows_.end(), c.id) - rows_.begin());
+            QVariantList children;
+            if (c.id != diskman::noNode && snapshot_->nodes[c.id].directory) {
+                // Limit each visible branch to its largest eight positive-size children.
+                // Partial sorting avoids sorting large directory fan-outs in full.
+                std::vector<diskman::NodeId> top;
+                double remainder = 0;
+                for (auto id = snapshot_->nodes[c.id].firstChild; id != diskman::noNode; id = snapshot_->nodes[id].nextSibling) {
+                    const auto bytes = snapshot_->size(id, allocated_);
+                    if (!bytes) continue;
+                    auto position = std::find_if(top.begin(), top.end(), [&](auto old) { return snapshot_->size(old, allocated_) < bytes; });
+                    top.insert(position, id);
+                    if (top.size() > 8) {
+                        remainder += static_cast<double>(snapshot_->size(top.back(), allocated_));
+                        top.pop_back();
+                    }
+                }
+                for (auto id : top) {
+                    const auto name = snapshot_->name(id);
+                    children.append(details(id, static_cast<double>(snapshot_->size(id, allocated_)),
+                        QString::fromWCharArray(name.data(), static_cast<qsizetype>(name.size()))));
+                }
+                if (remainder > 0) children.append(details(diskman::noNode, remainder, QStringLiteral("\u5176\u4ed6")));
+            }
+            cell["children"] = children;
+            treemap_.append(cell);
             return;
         }
         double total = 0;
