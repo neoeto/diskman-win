@@ -1,0 +1,32 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "core-msvc",
+      "displayName": "Windows core without Qt",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/core",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "DISKMAN_BUILD_DESKTOP": "OFF"
+      }
+    },
+    {
+      "name": "desktop-msvc",
+      "displayName": "Windows Qt desktop",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/desktop",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "DISKMAN_BUILD_DESKTOP": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "core-msvc", "configurePreset": "core-msvc" },
+    { "name": "desktop-msvc", "configurePreset": "desktop-msvc" }
+  ],
+  "testPresets": [
+    { "name": "core-msvc", "configurePreset": "core-msvc", "output": { "outputOnFailure": true } }
+  ]
+}

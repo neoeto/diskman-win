@@ -1,0 +1,57 @@
+cmake_minimum_required(VERSION 3.25)
+project(DiskMan VERSION 0.1.0 LANGUAGES CXX)
+
+if(NOT WIN32)
+    message(FATAL_ERROR "DiskMan currently targets Windows 10 and Windows 11.")
+endif()
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+option(DISKMAN_BUILD_DESKTOP "Build the Qt Quick desktop application" ON)
+option(DISKMAN_BUILD_TESTS "Build the core tests" ON)
+
+add_library(diskman_core STATIC
+    src/platform/windows/VolumeProvider.cpp
+    src/core/VolumeInfo.cpp
+)
+target_include_directories(diskman_core PUBLIC src)
+target_compile_definitions(diskman_core PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(MSVC)
+    target_compile_options(diskman_core PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+add_executable(diskman-cli apps/cli/main.cpp)
+target_link_libraries(diskman-cli PRIVATE diskman_core)
+if(MSVC)
+    target_compile_options(diskman-cli PRIVATE /utf-8)
+endif()
+
+if(DISKMAN_BUILD_DESKTOP)
+    find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Concurrent)
+    qt_standard_project_setup(REQUIRES 6.8)
+    qt_add_executable(DiskMan WIN32
+        apps/desktop/main.cpp
+        ui/models/VolumeModel.cpp
+        ui/models/VolumeModel.h
+    )
+    set_source_files_properties(ui/qml/Main.qml PROPERTIES QT_RESOURCE_ALIAS Main.qml)
+    qt_add_qml_module(DiskMan
+        URI DiskMan
+        VERSION 1.0
+        QML_FILES
+            ui/qml/Main.qml
+    )
+    target_include_directories(DiskMan PRIVATE ui/models)
+    target_link_libraries(DiskMan PRIVATE diskman_core Qt6::Quick Qt6::QuickControls2 Qt6::Concurrent)
+    if(MSVC)
+        target_compile_options(DiskMan PRIVATE /utf-8)
+    endif()
+endif()
+
+if(DISKMAN_BUILD_TESTS)
+    enable_testing()
+    add_executable(diskman-core-tests tests/VolumeTests.cpp)
+    target_link_libraries(diskman-core-tests PRIVATE diskman_core)
+    add_test(NAME volume-tests COMMAND diskman-core-tests)
+endif()
