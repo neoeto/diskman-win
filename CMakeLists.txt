@@ -16,9 +16,10 @@ add_library(diskman_core STATIC
     src/core/VolumeInfo.cpp
     src/core/DirectoryScanner.cpp
     src/platform/windows/DirectoryScannerWin.cpp
+    src/platform/windows/CleanupWin.cpp
 )
 find_package(Threads REQUIRED)
-target_link_libraries(diskman_core PUBLIC Threads::Threads)
+target_link_libraries(diskman_core PUBLIC Threads::Threads shell32 ole32 uuid)
 target_include_directories(diskman_core PUBLIC src)
 target_compile_definitions(diskman_core PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 if(MSVC)
@@ -40,15 +41,19 @@ if(DISKMAN_BUILD_DESKTOP)
         ui/models/VolumeModel.h
         ui/models/ScanModel.cpp
         ui/models/ScanModel.h
+        ui/models/CleanupModel.cpp
+        ui/models/CleanupModel.h
     )
     set_source_files_properties(ui/qml/Main.qml PROPERTIES QT_RESOURCE_ALIAS Main.qml)
     set_source_files_properties(ui/qml/AnalysisPage.qml PROPERTIES QT_RESOURCE_ALIAS AnalysisPage.qml)
+    set_source_files_properties(ui/qml/CleanupPage.qml PROPERTIES QT_RESOURCE_ALIAS CleanupPage.qml)
     qt_add_qml_module(DiskMan
         URI DiskMan
         VERSION 1.0
         QML_FILES
             ui/qml/Main.qml
             ui/qml/AnalysisPage.qml
+            ui/qml/CleanupPage.qml
     )
     target_include_directories(DiskMan PRIVATE ui/models)
     target_link_libraries(DiskMan PRIVATE diskman_core Qt6::Quick Qt6::QuickControls2 Qt6::Concurrent)
@@ -65,4 +70,7 @@ if(DISKMAN_BUILD_TESTS)
     add_executable(diskman-scan-tests tests/ScanTests.cpp)
     target_link_libraries(diskman-scan-tests PRIVATE diskman_core)
     add_test(NAME scan-tests COMMAND diskman-scan-tests)
+    add_executable(diskman-cleanup-tests tests/CleanupTests.cpp)
+    target_link_libraries(diskman-cleanup-tests PRIVATE diskman_core)
+    add_test(NAME cleanup-tests COMMAND diskman-cleanup-tests)
 endif()

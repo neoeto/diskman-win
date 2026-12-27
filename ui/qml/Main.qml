@@ -14,9 +14,11 @@ ApplicationWindow {
     property bool dark: settings.darkMode
     property bool overview: true
     property bool analysisMode: false
+    property bool cleanupMode: false
     function analyze(path) {
         selectedRoot = path
         analysisMode = true
+        cleanupMode = false
     }
     property string selectedRoot: ""
     property var selected: {
@@ -112,23 +114,29 @@ ApplicationWindow {
                     }
                     Text { text: "DiskMan"; color: window.ink; font.pixelSize: 21; font.weight: Font.DemiBold }
                 }
-                NavItem { text: "磁盘概览"; active: window.overview && !window.analysisMode; onClicked: { window.analysisMode = false; window.overview = true } }
+                NavItem { text: "磁盘概览"; active: window.overview && !window.analysisMode && !window.cleanupMode; onClicked: { window.cleanupMode = false; window.analysisMode = false; window.overview = true } }
                 NavItem {
-                    text: "卷详情"; active: !window.overview && !window.analysisMode
+                    text: "卷详情"; active: !window.overview && !window.analysisMode && !window.cleanupMode
                     onClicked: {
                         if (window.selectedRoot === "" && volumeList.currentItem)
                             window.selectedRoot = volumeList.currentItem.rootPath
                         window.overview = false
                         window.analysisMode = false
+                        window.cleanupMode = false
                     }
                 }
                 NavItem {
-                    text: "空间分析"; active: window.analysisMode
+                    text: "空间分析"; active: window.analysisMode && !window.cleanupMode
                     onClicked: {
                         if (window.selectedRoot === "" && volumeList.currentItem)
                             window.selectedRoot = volumeList.currentItem.rootPath
                         window.analysisMode = true
+                        window.cleanupMode = false
                     }
+                }
+                NavItem {
+                    text: "磁盘清理"; active: window.cleanupMode
+                    onClicked: { window.analysisMode = false; window.cleanupMode = true }
                 }
                 Item { Layout.fillHeight: true }
                 NavItem {
@@ -139,7 +147,7 @@ ApplicationWindow {
             }
         }
         ColumnLayout {
-            visible: !window.analysisMode
+            visible: !window.analysisMode && !window.cleanupMode
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.margins: 27
@@ -291,11 +299,23 @@ ApplicationWindow {
             }
         }
         AnalysisPage {
-            visible: window.analysisMode
+            visible: window.analysisMode && !window.cleanupMode
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.margins: 23
             initialPath: window.selectedRoot
+            dark: window.dark
+            surface: window.surface
+            outline: window.outline
+            ink: window.ink
+            muted: window.muted
+            accent: window.accent
+        }
+        CleanupPage {
+            visible: window.cleanupMode
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.margins: 23
             dark: window.dark
             surface: window.surface
             outline: window.outline

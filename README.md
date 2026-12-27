@@ -4,7 +4,8 @@ Windows 10 / 11 专业磁盘空间分析与安全清理工具。
 
 当前版本 0.1.0（开发中）：实现了只读本地盘符枚举、容量统计、
 Qt Quick 磁盘概览、卷详情及空间分析（多线程目录扫描、目录下钻、
-Treemap、前 100 大文件、文件分配空间与硬链接去重统计）。尚未实现垃圾清理或删除功能。
+Treemap、前 100 大文件、文件分配空间与硬链接去重统计），以及安全清理初版
+（固定规则、只读扫描、分类勾选、逐文件预览、确认后清理及最近清理记录）。
 
 ## 编译
 
@@ -37,10 +38,10 @@ Qt 6.12.1 / MinGW 15.1（本机安装于 D:/Qt）使用独立构建目录：
 ```powershell
 $env:PATH = "D:\Qt\Tools\mingw1510_64\bin;D:\Qt\Tools\Ninja;D:\Qt\6.12.1\mingw_64\bin;" + $env:PATH
 $cmake = "D:\Qt\Tools\CMake_64\bin\cmake.exe"
-& $cmake -S . -B build/qt-mingw-metadata -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=D:/Qt/Tools/mingw1510_64/bin/g++.exe -DCMAKE_PREFIX_PATH=D:/Qt/6.12.1/mingw_64 -DCMAKE_MAKE_PROGRAM=D:/Qt/Tools/Ninja/ninja.exe
-& $cmake --build build/qt-mingw-metadata --parallel
-& "D:\Qt\Tools\CMake_64\bin\ctest.exe" --test-dir build/qt-mingw-metadata --output-on-failure
-& "D:\Qt\6.12.1\mingw_64\bin\windeployqt.exe" --release --qmldir ui/qml build/qt-mingw-metadata/DiskMan.exe
+& $cmake -S . -B build/qt-mingw-cleanup -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=D:/Qt/Tools/mingw1510_64/bin/g++.exe -DCMAKE_PREFIX_PATH=D:/Qt/6.12.1/mingw_64 -DCMAKE_MAKE_PROGRAM=D:/Qt/Tools/Ninja/ninja.exe
+& $cmake --build build/qt-mingw-cleanup --parallel
+& "D:\Qt\Tools\CMake_64\bin\ctest.exe" --test-dir build/qt-mingw-cleanup --output-on-failure
+& "D:\Qt\6.12.1\mingw_64\bin\windeployqt.exe" --release --qmldir ui/qml build/qt-mingw-cleanup/DiskMan.exe
 ```
 
 ### 空间分析的统计口径
@@ -57,9 +58,30 @@ $cmake = "D:\Qt\Tools\CMake_64\bin\cmake.exe"
 命令行扫描对照（目录请按需替换，均为只读）：
 
 ```powershell
-.\build\qt-mingw-metadata\diskman-cli.exe --scan D:\Qt\6.12.1\mingw_64\include
-.\build\qt-mingw-metadata\diskman-cli.exe --scan D:\Qt\6.12.1\mingw_64\include --legacy
+.\build\qt-mingw-cleanup\diskman-cli.exe --scan D:\Qt\6.12.1\mingw_64\include
+.\build\qt-mingw-cleanup\diskman-cli.exe --scan D:\Qt\6.12.1\mingw_64\include --legacy
 ```
+
+### 安全清理 v1
+
+初版规则固定为当前用户 LocalAppData 下的以下目录，不接受自定义删除路径：
+
+| 规则 | 范围 | 最短年龄 |
+| --- | --- | --- |
+| 用户临时文件 | Temp 下 .tmp / .temp | 创建和修改均满 14 天 |
+| DirectX 着色器缓存 | D3DSCache | 创建和修改均满 7 天 |
+| Edge 缓存 | Microsoft/Edge/User Data/Default/Cache/Cache_Data | 7 天 |
+| Chrome 缓存 | Google/Chrome/User Data/Default/Cache/Cache_Data | 7 天 |
+
+- 扫描为只读，全部分类默认不选；选择分类、查看清单、明确确认后才执行永久删除。
+- 浏览器规则不包含 Cookies、历史、登录凭据或其他配置目录；建议先退出关联应用。
+- 执行器逐项重新校验根目录身份、规范化路径、所有祖先目录、文件 ID、大小、创建/修改/变更时间、单硬链接及独占访问。仅通过已验证的文件句柄请求删除，不递归删除目录、不解锁文件、不修改属性、不自动提权。
+- 拒绝相对路径越界、重解析点、隐藏、系统、只读、离线、加密、多硬链接及不符合年龄限制的项目。路径校验为活跃文件系统上的保守检查，不是文件系统事务或安全沙箱。
+- 每规则最多检查 100,000 项、收录 10,000 个候选文件、深入 16 层；达到上限的分类明确标记。
+- 取消时停止处理后续项目；已经删除的文件不会恢复。执行后使原清单失效并要求重新扫描。
+- 最近 10 条清理摘要保存在本地 QSettings 中，不持久化候选文件路径或内容。
+- 文件分配大小只作估计，不代表实测释放空间。初版为分类选择，不支持逐文件排除、回收站撤销、系统级清理或外部规则包。
+- 测试在自动创建的临时夹具目录运行，包含预览、拒绝越界路径、同名文件替换、锁定文件和实际删除的检查，不清理真实用户缓存。
 
 ## 架构
 
@@ -74,4 +96,4 @@ $cmake = "D:\Qt\Tools\CMake_64\bin\cmake.exe"
 容量采用 IEC 单位（GiB、TiB）。按当前用户可见容量计算使用率，
 同时单独提供卷剩余空间。网络驱动器暂不枚举；尚未涉及未挂载盘符的卷。
 
-下一阶段：百万条目基准、NTFS MFT/USN 专项验证、安全清理规则及预览。
+下一阶段：逐文件排除、更多经过独立验证的安全清理规则、百万条目基准、NTFS MFT/USN 专项验证。
