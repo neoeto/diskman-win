@@ -13,6 +13,11 @@ ApplicationWindow {
     title: "DiskMan"
     property bool dark: settings.darkMode
     property bool overview: true
+    property bool analysisMode: false
+    function analyze(path) {
+        selectedRoot = path
+        analysisMode = true
+    }
     property string selectedRoot: ""
     property var selected: {
         let revision = volumeModel.revision
@@ -107,13 +112,22 @@ ApplicationWindow {
                     }
                     Text { text: "DiskMan"; color: window.ink; font.pixelSize: 21; font.weight: Font.DemiBold }
                 }
-                NavItem { text: "磁盘概览"; active: window.overview; onClicked: window.overview = true }
+                NavItem { text: "磁盘概览"; active: window.overview && !window.analysisMode; onClicked: { window.analysisMode = false; window.overview = true } }
                 NavItem {
-                    text: "卷详情"; active: !window.overview
+                    text: "卷详情"; active: !window.overview && !window.analysisMode
                     onClicked: {
                         if (window.selectedRoot === "" && volumeList.currentItem)
                             window.selectedRoot = volumeList.currentItem.rootPath
                         window.overview = false
+                        window.analysisMode = false
+                    }
+                }
+                NavItem {
+                    text: "空间分析"; active: window.analysisMode
+                    onClicked: {
+                        if (window.selectedRoot === "" && volumeList.currentItem)
+                            window.selectedRoot = volumeList.currentItem.rootPath
+                        window.analysisMode = true
                     }
                 }
                 Item { Layout.fillHeight: true }
@@ -125,6 +139,7 @@ ApplicationWindow {
             }
         }
         ColumnLayout {
+            visible: !window.analysisMode
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.margins: 27
@@ -253,6 +268,11 @@ ApplicationWindow {
                             Stat { caption: "已用容量"; value: window.selected.usedText || "—" }
                             Stat { caption: "当前用户可用"; value: window.selected.freeText || "—" }
                             Stat { caption: "卷剩余空间"; value: window.selected.volumeFreeText || "—" }
+                            ActionButton {
+                                text: "分析此磁盘"
+                                enabled: !!window.selected.available
+                                onClicked: window.analyze(window.selectedRoot)
+                            }
                             Text {
                                 text: "容量以 Windows 返回的数据为准；磁盘配额可能影响当前用户可见容量。"
                                 color: window.muted; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true
@@ -269,6 +289,19 @@ ApplicationWindow {
                 Item { Layout.fillWidth: true }
                 Text { text: "本地卷 · 不包含网络盘"; color: window.muted; font.pixelSize: 12 }
             }
+        }
+        AnalysisPage {
+            visible: window.analysisMode
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.margins: 23
+            initialPath: window.selectedRoot
+            dark: window.dark
+            surface: window.surface
+            outline: window.outline
+            ink: window.ink
+            muted: window.muted
+            accent: window.accent
         }
     }
 }
