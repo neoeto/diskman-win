@@ -26,7 +26,7 @@ if(MSVC)
 endif()
 
 add_executable(diskman-cli apps/cli/main.cpp)
-target_link_libraries(diskman-cli PRIVATE diskman_core)
+target_link_libraries(diskman-cli PRIVATE diskman_core shell32)
 if(MSVC)
     target_compile_options(diskman-cli PRIVATE /utf-8)
 endif()

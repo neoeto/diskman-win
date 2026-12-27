@@ -11,6 +11,11 @@
 namespace {
 QString number(std::uint64_t n) { return QLocale().toString(static_cast<qulonglong>(n)); }
 QString sizeText(std::uint64_t n) { return QString::fromStdWString(diskman::formatBytes(n)); }
+QString allocationText(const diskman::ScanNode& n) {
+    if (n.sharedLink) return QStringLiteral("共用");
+    if (n.unknownAllocation) return n.allocatedBytes ? QStringLiteral("≥ ") + sizeText(n.allocatedBytes) : QStringLiteral("未知");
+    return sizeText(n.allocatedBytes);
+}
 }
 
 ScanModel::ScanModel(QObject* parent) : QAbstractListModel(parent) {
@@ -23,6 +28,7 @@ ScanModel::ScanModel(QObject* parent) : QAbstractListModel(parent) {
         snapshot_ = std::move(result.snapshot);
         current_ = 0;
         largest_ = false;
+        allocated_ = false;
         if (!result.error.isEmpty()) status_ = QStringLiteral("扫描失败：") + result.error;
         else if (snapshot_) {
             root_ = QString::fromStdWString(snapshot_->root);
@@ -43,21 +49,25 @@ int ScanModel::rowCount(const QModelIndex& parent) const {
 }
 QHash<int, QByteArray> ScanModel::roleNames() const {
     return {{Node,"nodeId"},{Name,"entryName"},{Directory,"isDirectory"},{Size,"entrySize"},
-            {Ratio,"entryRatio"},{Path,"entryPath"}};
+            {Ratio,"entryRatio"},{Path,"entryPath"},{Note,"entryNote"}};
 }
 QVariant ScanModel::data(const QModelIndex& index, int role) const {
     if (!hasResults() || !index.isValid() || index.row() < 0 || index.row() >= rowCount()) return {};
     const auto id = rows_[static_cast<std::size_t>(index.row())];
     const auto& node = snapshot_->nodes[id];
     const auto name = snapshot_->name(id);
-    const auto total = snapshot_->nodes[largest_ ? 0 : current_].bytes;
+    const auto total = snapshot_->size(largest_ ? 0 : current_, allocated_);
     switch (role) {
     case Node: return id;
     case Name: return QString::fromWCharArray(name.data(), static_cast<qsizetype>(name.size()));
     case Directory: return node.directory;
-    case Size: return sizeText(node.bytes);
-    case Ratio: return total ? static_cast<double>(node.bytes) / static_cast<double>(total) : 0.0;
+    case Size: return allocated_ ? allocationText(node) : sizeText(node.bytes);
+    case Ratio: return total ? static_cast<double>(snapshot_->size(id, allocated_)) / static_cast<double>(total) : 0.0;
     case Path: return QString::fromStdWString(snapshot_->path(id));
+    case Note:
+        if (node.sharedLink) return QStringLiteral("硬链接：此文件的分配空间已计入其他路径");
+        if (node.unknownAllocation) return QStringLiteral("%1 个文件分配空间未知").arg(number(node.unknownAllocation));
+        return QStringLiteral("已知分配空间：%1").arg(sizeText(node.allocatedBytes));
     default: return {};
     }
 }
@@ -67,6 +77,18 @@ QString ScanModel::currentPath() const {
 QString ScanModel::bytesText() const {
     if (busy_ && progress_) return sizeText(progress_->bytes.load());
     return hasResults() ? sizeText(snapshot_->nodes[0].bytes) : QStringLiteral("—");
+}
+QString ScanModel::allocatedText() const {
+    if (busy_) return QStringLiteral("统计中");
+    return hasResults() ? allocationText(snapshot_->nodes[0]) : QStringLiteral("—");
+}
+QString ScanModel::allocationSummary() const {
+    if (busy_ && progress_) return QStringLiteral("扩展枚举 %1 目录 · 回退 %2 目录 · 分配空间将在扫描结束后合并")
+        .arg(number(progress_->metadataDirectories.load()), number(progress_->legacyDirectories.load()));
+    if (!hasResults()) return QStringLiteral("逻辑大小与已知分配空间分别统计");
+    return QStringLiteral("扩展枚举 %1 目录 · 回退 %2 目录 · 合并 %3 条硬链接 · %4 个文件分配未知")
+        .arg(number(snapshot_->metadataDirectories), number(snapshot_->legacyDirectories),
+             number(snapshot_->sharedLinks), number(snapshot_->nodes[0].unknownAllocation));
 }
 QString ScanModel::filesText() const {
     return busy_ && progress_ ? number(progress_->files.load()) : snapshot_ ? number(snapshot_->files) : QStringLiteral("—");
@@ -101,7 +123,7 @@ void ScanModel::startScan(const QString& path) {
     root_ = QDir::toNativeSeparators(path.trimmed());
     beginResetModel();
     rows_.clear(); snapshot_.reset(); treemap_.clear();
-    current_ = 0; largest_ = false;
+    current_ = 0; largest_ = false; allocated_ = false;
     endResetModel();
     stop_ = std::stop_source{};
     progress_ = std::make_shared<diskman::ScanProgress>();
@@ -138,10 +160,16 @@ void ScanModel::showLargest(bool show) {
     largest_ = show;
     updateRows();
 }
+void ScanModel::setAllocatedMode(bool show) {
+    if (busy_ || !hasResults() || allocated_ == show || (show && !canAllocated())) return;
+    allocated_ = show;
+    updateRows();
+}
 void ScanModel::updateRows() {
     beginResetModel();
     rows_.clear();
-    if (hasResults()) rows_ = largest_ ? snapshot_->largestFiles : snapshot_->sortedChildren(current_);
+    if (hasResults()) rows_ = largest_ ? (allocated_ ? snapshot_->largestAllocatedFiles : snapshot_->largestFiles)
+                                     : snapshot_->sortedChildren(current_, allocated_);
     endResetModel();
     updateTreemap();
     emit changed();
@@ -153,7 +181,7 @@ void ScanModel::updateTreemap() {
     std::vector<Cell> cells;
     double other = 0;
     for (const auto id : rows_) {
-        const auto bytes = static_cast<double>(snapshot_->nodes[id].bytes);
+        const auto bytes = static_cast<double>(snapshot_->size(id, allocated_));
         if (bytes <= 0) continue;
         if (cells.size() < 24) {
             const auto name = snapshot_->name(id);
@@ -162,13 +190,13 @@ void ScanModel::updateTreemap() {
     }
     if (other > 0) cells.push_back({diskman::noNode, other, QStringLiteral("其他")});
     if (cells.empty()) return;
-    // Balanced binary partition: area is proportional to logical size.
+    // Balanced binary partition: area is proportional to the selected metric.
     std::function<void(std::size_t,std::size_t,double,double,double,double)> layout;
     layout = [&](std::size_t begin, std::size_t end, double x, double y, double w, double h) {
         if (end - begin == 1) {
             const auto& c = cells[begin];
             treemap_.append(QVariantMap{{"nodeId", c.id}, {"name", c.name},
-                {"size", sizeText(static_cast<std::uint64_t>(c.bytes))},
+                {"size", allocated_ && c.id != diskman::noNode ? allocationText(snapshot_->nodes[c.id]) : sizeText(static_cast<std::uint64_t>(c.bytes))},
                 {"directory", c.id != diskman::noNode && snapshot_->nodes[c.id].directory},
                 {"x", x}, {"y", y}, {"w", w}, {"h", h}, {"colorIndex", static_cast<int>(begin % 6)}});
             return;

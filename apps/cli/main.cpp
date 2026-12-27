@@ -1,5 +1,7 @@
 #include "core/VolumeInfo.h"
+#include "core/DirectoryScanner.h"
 #include <Windows.h>
+#include <shellapi.h>
 #include <iostream>
 #include <string>
 #include <exception>
@@ -17,6 +19,29 @@ std::string utf8(const std::wstring& value) {
 int main() {
     SetConsoleOutputCP(CP_UTF8);
     try {
+        int argc = 0;
+        auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+        if (!argv) throw std::runtime_error("Cannot read command line");
+        std::vector<std::wstring> args(argv, argv + argc);
+        LocalFree(argv);
+        if (args.size() > 1 && args[1] == L"--scan") {
+            if (args.size() < 3 || args.size() > 4 || (args.size() == 4 && args[3] != L"--legacy")) {
+                std::cerr << "Usage: diskman-cli --scan <directory> [--legacy]\n";
+                return 2;
+            }
+            diskman::ScanProgress progress;
+            std::stop_source stop;
+            const auto mode = args.size() == 4 && args[3] == L"--legacy" ? diskman::ScanMode::legacy : diskman::ScanMode::automatic;
+            auto snapshot = diskman::scanDirectory(args[2], stop.get_token(), progress, 4, mode);
+            const auto unknown = snapshot.nodes.empty() ? 0 : snapshot.nodes[0].unknownAllocation;
+            std::cout << "Root: " << utf8(snapshot.root) << "\nFiles: " << snapshot.files
+                      << "\nDirectories: " << snapshot.directories << "\nLogical bytes: " << snapshot.size(0)
+                      << "\nKnown allocated bytes: " << snapshot.size(0, true) << "\nUnknown file allocations: " << unknown
+                      << "\nShared links: " << snapshot.sharedLinks << "\nExtended directories: " << snapshot.metadataDirectories
+                      << "\nFallback directories: " << snapshot.legacyDirectories << "\nErrors: " << snapshot.errors
+                      << "\nSkipped: " << snapshot.skipped << "\nElapsed ms: " << snapshot.elapsedMs << '\n';
+            return snapshot.rootFailed ? 1 : 0;
+        }
         const auto volumes = diskman::enumerateLocalVolumes();
         for (const auto& v : volumes) {
             std::cout << utf8(v.root) << "  " << utf8(v.label) << "  " << utf8(v.fileSystem);

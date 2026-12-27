@@ -44,6 +44,10 @@ int main(int argc, char* argv[]) {
             const bool largestOk = scans.largest() && scans.count() > 0 && scans.count() <= 100;
             scans.showLargest(false);
             if (!largestOk || scans.count() != directories) { app.exit(5); return; }
+            if (scans.canAllocated()) {
+                scans.setAllocatedMode(true);
+                if (!scans.allocatedMode() || scans.count() != directories) { app.exit(7); return; }
+            }
             QTimer::singleShot(400, &app, [window, &app, args] {
                 if (args.size() >= 4 && !window->grabWindow().save(args[3])) {
                     qWarning() << "Unable to save smoke-test screenshot";

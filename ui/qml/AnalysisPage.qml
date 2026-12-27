@@ -85,6 +85,7 @@ ColumnLayout {
         RowLayout {
             anchors.fill: parent; anchors.margins: 13; spacing: 12
             Metric { heading: "已分析逻辑大小"; value: scanModel.bytesText }
+            Metric { heading: "已知分配空间"; value: scanModel.allocatedText }
             Metric { heading: "文件"; value: scanModel.filesText }
             Metric { heading: "目录"; value: scanModel.directoriesText }
             Metric { heading: "耗时"; value: scanModel.elapsedText }
@@ -125,6 +126,11 @@ ColumnLayout {
             elide: Text.ElideMiddle; Layout.fillWidth: true
         }
         PrimaryButton {
+            text: scanModel.allocatedMode ? "按逻辑大小" : "按分配空间"
+            secondary: true; enabled: scanModel.hasResults && scanModel.canAllocated && !scanModel.busy
+            onClicked: { page.selectedFile = ""; scanModel.setAllocatedMode(!scanModel.allocatedMode) }
+        }
+        PrimaryButton {
             text: scanModel.largest ? "返回目录" : "大文件"
             secondary: true; enabled: scanModel.hasResults && !scanModel.busy
             onClicked: { page.selectedFile = ""; scanModel.showLargest(!scanModel.largest) }
@@ -139,7 +145,7 @@ ColumnLayout {
                 Layout.fillWidth: true; Layout.leftMargin: 9; Layout.rightMargin: 13
                 Text { text: "名称"; color: page.muted; font.pixelSize: 12; Layout.fillWidth: true }
                 Text { text: "占比"; color: page.muted; font.pixelSize: 12; Layout.preferredWidth: 90; horizontalAlignment: Text.AlignRight }
-                Text { text: "逻辑大小 ↓"; color: page.muted; font.pixelSize: 12; Layout.preferredWidth: 110; horizontalAlignment: Text.AlignRight }
+                Text { text: scanModel.allocatedMode ? "已知分配 ↓" : "逻辑大小 ↓"; color: page.muted; font.pixelSize: 12; Layout.preferredWidth: 110; horizontalAlignment: Text.AlignRight }
             }
             Rectangle { height: 1; color: page.outline; Layout.fillWidth: true }
             ListView {
@@ -156,6 +162,7 @@ ColumnLayout {
                     required property string entrySize
                     required property real entryRatio
                     required property string entryPath
+                    required property string entryNote
                     width: Math.max(0, entries.width - 9)
                     height: scanModel.largest ? 51 : 36; radius: 5
                     color: hover.hovered || activeFocus ? (page.dark ? "#303746" : "#eaf1fc") : "transparent"
@@ -188,7 +195,7 @@ ColumnLayout {
                     Keys.onReturnPressed: if (row.isDirectory) scanModel.openNode(row.nodeId); else page.selectedFile = row.entryPath
                     ToolTip.visible: hover.hovered
                     ToolTip.delay: 800
-                    ToolTip.text: entryPath
+                    ToolTip.text: entryPath + "\n" + entryNote
                 }
                 Text {
                     anchors.centerIn: parent
@@ -235,7 +242,12 @@ ColumnLayout {
         }
     }
     Text {
-        text: "逻辑文件大小 · 硬链接可能重复计数 · 跳过重解析点 · 不等于实际可释放空间"
+        text: scanModel.allocationSummary
+        color: page.muted; font.pixelSize: 11; Layout.fillWidth: true; elide: Text.ElideRight
+    }
+    Text {
+        text: scanModel.allocatedMode ? "仅展示已知且去重的文件分配空间 · 未知项目不计入占比 · 不等于可释放空间" :
+               "逻辑大小按路径计数 · 已知分配按文件 ID 去重 · 跳过重解析点 · 不等于可释放空间"
         color: page.muted; font.pixelSize: 11; Layout.fillWidth: true; elide: Text.ElideRight
     }
 }

@@ -1,5 +1,6 @@
 #include "core/DirectoryScanner.h"
 #include <Windows.h>
+#include <winioctl.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -37,6 +38,31 @@ int main() {
     auto expect = [&](bool ok, const char* message) {
         if (!ok) { ++failures; std::cerr << "FAIL: " << message << '\n'; }
     };
+    // Pure identity test also runs when the environment disallows creating
+    // real hard links. A matching ID on a different volume is not shared.
+    diskman::ScanSnapshot synthetic;
+    synthetic.root = L"C:\\fixture";
+    synthetic.nodes.emplace_back();
+    synthetic.nodes[0].directory = true;
+    for (auto name : {L"z", L"a", L"m", L"other"}) {
+        diskman::ScanNode node;
+        node.bytes = 4096;
+        node.allocatedBytes = 4096;
+        node.nameOffset = static_cast<std::uint32_t>(synthetic.names.size());
+        node.nameLength = static_cast<std::uint32_t>(std::wstring_view(name).size());
+        node.parent = 0;
+        synthetic.names += name;
+        synthetic.nodes.push_back(node);
+    }
+    diskman::FileIdentity identity{42, {1}};
+    diskman::FileIdentity otherVolume{43, {1}};
+    std::vector<diskman::FileIdentityRecord> records{{identity, 3}, {otherVolume, 4}, {identity, 1}, {identity, 2}};
+    diskman::deduplicateFileAllocations(synthetic, records);
+    expect(synthetic.sharedLinks == 2 && synthetic.nodes[2].allocatedBytes == 4096 &&
+        synthetic.nodes[1].sharedLink && synthetic.nodes[3].sharedLink &&
+        synthetic.nodes[1].allocatedBytes == 0 && synthetic.nodes[3].allocatedBytes == 0 &&
+        synthetic.nodes[1].bytes == 4096 && synthetic.nodes[4].allocatedBytes == 4096 &&
+        !synthetic.nodes[4].sharedLink, "deterministic identity deduplication and volume isolation");
     std::stop_source stop;
     diskman::ScanProgress progress;
     auto result = diskman::scanDirectory(dir.wstring(), stop.get_token(), progress, 4);
@@ -53,6 +79,68 @@ int main() {
         expect(result.path(result.largestFiles[0]) == (dir / L"nested" / L"large.bin").wstring(), "path reconstruction");
     auto single = diskman::scanDirectory(dir.wstring(), stop.get_token(), progress, 1);
     expect(single.files == result.files && single.nodes[0].bytes == expected, "single/multi worker match");
+    expect(single.nodes[0].allocatedBytes == result.nodes[0].allocatedBytes, "allocation independent of thread count");
+    auto legacy = diskman::scanDirectory(dir.wstring(), stop.get_token(), progress, 4, diskman::ScanMode::legacy);
+    expect(legacy.files == result.files && legacy.nodes[0].bytes == expected, "legacy logical result matches");
+    expect(legacy.metadataDirectories == 0 && legacy.legacyDirectories > 0 &&
+        legacy.nodes[0].unknownAllocation == legacy.files && legacy.nodes[0].allocatedBytes == 0,
+        "legacy unknown allocation is tracked");
+    wchar_t volumeRoot[MAX_PATH]{}, fsName[MAX_PATH]{};
+    const bool ntfs = GetVolumePathNameW(dir.c_str(), volumeRoot, MAX_PATH) &&
+        GetVolumeInformationW(volumeRoot, nullptr, 0, nullptr, nullptr, nullptr, fsName, MAX_PATH) &&
+        std::wstring_view(fsName) == L"NTFS";
+    if (ntfs) {
+        expect(result.metadataDirectories > 0 && result.nodes[0].unknownAllocation == 0, "NTFS extended metadata available");
+        std::uint64_t allocation = 0;
+        for (const auto& item : fs::recursive_directory_iterator(dir)) {
+            if (!item.is_regular_file()) continue;
+            HANDLE handle = CreateFileW(item.path().c_str(), FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+            FILE_STANDARD_INFO info{};
+            const bool ok = handle != INVALID_HANDLE_VALUE &&
+                GetFileInformationByHandleEx(handle, FileStandardInfo, &info, sizeof(info));
+            expect(ok, "reference allocation query");
+            if (ok) allocation += static_cast<std::uint64_t>(info.AllocationSize.QuadPart);
+            if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+        }
+        expect(result.nodes[0].allocatedBytes == allocation, "batch allocation agrees with reference");
+        const auto link = dir / L"hardlink.bin";
+        std::error_code hardLinkError;
+        fs::create_hard_link(dir / L"nested" / L"large.bin", link, hardLinkError);
+        if (!hardLinkError) {
+            auto linked = diskman::scanDirectory(dir.wstring(), stop.get_token(), progress, 4);
+            expect(linked.files == result.files + 1 && linked.nodes[0].bytes == expected + 4096, "hard link counted logically");
+            expect(linked.sharedLinks == 1 && linked.nodes[0].allocatedBytes == allocation, "hard link allocated once");
+            auto serial = diskman::scanDirectory(dir.wstring(), stop.get_token(), progress, 1);
+            for (auto& node : linked.nodes) if (node.sharedLink) {
+                auto id = static_cast<diskman::NodeId>(&node - linked.nodes.data());
+                bool found = false;
+                for (diskman::NodeId j = 0; j < serial.nodes.size(); ++j)
+                    if (serial.path(j) == linked.path(id)) found = serial.nodes[j].sharedLink;
+                expect(found, "stable hard link attribution");
+            }
+            fs::remove(link);
+        } else {
+            std::cout << "SKIP: hard links unavailable\n";
+        }
+        const auto sparse = dir / L"sparse.bin";
+        HANDLE handle = CreateFileW(sparse.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle != INVALID_HANDLE_VALUE) {
+            DWORD returned = 0;
+            LARGE_INTEGER end{}; end.QuadPart = 64ULL * 1024 * 1024;
+            const bool marked = DeviceIoControl(handle, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &returned, nullptr) &&
+                SetFilePointerEx(handle, end, nullptr, FILE_BEGIN) && SetEndOfFile(handle);
+            CloseHandle(handle);
+            if (marked) {
+                auto sparseResult = diskman::scanDirectory(dir.wstring(), stop.get_token(), progress);
+                expect(sparseResult.nodes[0].bytes == expected + 64ULL * 1024 * 1024, "sparse logical length");
+                expect(sparseResult.nodes[0].allocatedBytes < sparseResult.nodes[0].bytes, "sparse allocation below logical length");
+            } else std::cout << "SKIP: sparse file creation unsupported\n";
+            fs::remove(sparse);
+        }
+        std::cout << "NTFS metadata directories: " << result.metadataDirectories << ", allocation: "
+                  << result.nodes[0].allocatedBytes << " bytes\n";
+    }
     auto missing = diskman::scanDirectory((dir / L"missing").wstring(), stop.get_token(), progress);
     expect(missing.rootFailed && missing.errors == 1, "missing directory");
     stop.request_stop();

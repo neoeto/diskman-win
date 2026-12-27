@@ -23,16 +23,47 @@ std::wstring ScanSnapshot::path(NodeId id) const {
     return result;
 }
 
-std::vector<NodeId> ScanSnapshot::sortedChildren(NodeId parent) const {
+std::uint64_t ScanSnapshot::size(NodeId id, bool allocated) const noexcept {
+    if (id >= nodes.size()) return 0;
+    return allocated ? nodes[id].allocatedBytes : nodes[id].bytes;
+}
+
+std::vector<NodeId> ScanSnapshot::sortedChildren(NodeId parent, bool allocated) const {
     std::vector<NodeId> ids;
     if (parent >= nodes.size()) return ids;
     for (NodeId child = nodes[parent].firstChild; child != noNode; child = nodes[child].nextSibling)
         ids.push_back(child);
     std::sort(ids.begin(), ids.end(), [&](NodeId a, NodeId b) {
-        if (nodes[a].bytes != nodes[b].bytes) return nodes[a].bytes > nodes[b].bytes;
+        if (size(a, allocated) != size(b, allocated)) return size(a, allocated) > size(b, allocated);
         if (nodes[a].directory != nodes[b].directory) return nodes[a].directory;
         return name(a) < name(b);
     });
     return ids;
+}
+
+void deduplicateFileAllocations(ScanSnapshot& snapshot, std::vector<FileIdentityRecord>& identities) {
+    std::sort(identities.begin(), identities.end(), [](const auto& a, const auto& b) {
+        return a.identity < b.identity;
+    });
+    for (std::size_t first = 0; first < identities.size();) {
+        auto end = first + 1;
+        while (end < identities.size() && identities[end].identity == identities[first].identity) ++end;
+        if (end - first > 1) {
+            NodeId owner = identities[first].id;
+            auto ownerPath = snapshot.path(owner);
+            for (auto i = first + 1; i < end; ++i) {
+                auto candidate = snapshot.path(identities[i].id);
+                if (candidate < ownerPath) { owner = identities[i].id; ownerPath = std::move(candidate); }
+            }
+            for (auto i = first; i < end; ++i) {
+                const auto id = identities[i].id;
+                if (id == owner) continue;
+                snapshot.nodes[id].allocatedBytes = 0;
+                snapshot.nodes[id].sharedLink = true;
+                ++snapshot.sharedLinks;
+            }
+        }
+        first = end;
+    }
 }
 }

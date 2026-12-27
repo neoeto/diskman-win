@@ -14,10 +14,14 @@ class ScanModel final : public QAbstractListModel {
     Q_PROPERTY(bool hasResults READ hasResults NOTIFY changed)
     Q_PROPERTY(bool canUp READ canUp NOTIFY changed)
     Q_PROPERTY(bool largest READ largest NOTIFY changed)
+    Q_PROPERTY(bool allocatedMode READ allocatedMode NOTIFY changed)
+    Q_PROPERTY(bool canAllocated READ canAllocated NOTIFY changed)
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(QString rootPath READ rootPath NOTIFY changed)
     Q_PROPERTY(QString currentPath READ currentPath NOTIFY changed)
     Q_PROPERTY(QString bytesText READ bytesText NOTIFY changed)
+    Q_PROPERTY(QString allocatedText READ allocatedText NOTIFY changed)
+    Q_PROPERTY(QString allocationSummary READ allocationSummary NOTIFY changed)
     Q_PROPERTY(QString filesText READ filesText NOTIFY changed)
     Q_PROPERTY(QString directoriesText READ directoriesText NOTIFY changed)
     Q_PROPERTY(QString issuesText READ issuesText NOTIFY changed)
@@ -36,10 +40,15 @@ public:
     bool hasResults() const { return snapshot_ && !snapshot_->nodes.empty(); }
     bool canUp() const { return hasResults() && !largest_ && current_ != 0; }
     bool largest() const { return largest_; }
+    bool allocatedMode() const { return allocated_; }
+    bool canAllocated() const { return hasResults() && snapshot_->metadataDirectories > 0 &&
+        (snapshot_->files == 0 || snapshot_->nodes[0].unknownAllocation < snapshot_->files); }
     QString status() const { return status_; }
     QString rootPath() const { return root_; }
     QString currentPath() const;
     QString bytesText() const;
+    QString allocatedText() const;
+    QString allocationSummary() const;
     QString filesText() const;
     QString directoriesText() const;
     QString issuesText() const;
@@ -52,12 +61,13 @@ public:
     Q_INVOKABLE void openNode(quint32 id);
     Q_INVOKABLE void up();
     Q_INVOKABLE void showLargest(bool show);
+    Q_INVOKABLE void setAllocatedMode(bool show);
 signals:
     void changed();
 private:
     using Snapshot = std::shared_ptr<diskman::ScanSnapshot>;
     struct Result { Snapshot snapshot; QString error; };
-    enum Role { Node = Qt::UserRole + 1, Name, Directory, Size, Ratio, Path };
+    enum Role { Node = Qt::UserRole + 1, Name, Directory, Size, Ratio, Path, Note };
     void updateRows();
     void updateTreemap();
     QFutureWatcher<Result> watcher_;
@@ -69,6 +79,6 @@ private:
     QVariantList treemap_;
     diskman::NodeId current_ = 0;
     QString root_, status_ = QStringLiteral("请选择磁盘或目录");
-    bool busy_ = false, largest_ = false;
+    bool busy_ = false, largest_ = false, allocated_ = false;
     qint64 started_ = 0;
 };
