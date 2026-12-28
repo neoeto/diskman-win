@@ -25,13 +25,13 @@ int main() {
         std::vector<std::wstring> args(argv, argv + argc);
         LocalFree(argv);
         if (args.size() > 1 && args[1] == L"--scan") {
-            if (args.size() < 3 || args.size() > 4 || (args.size() == 4 && args[3] != L"--legacy")) {
-                std::cerr << "Usage: diskman-cli --scan <directory> [--legacy]\n";
+            if (args.size() < 3 || args.size() > 4 || (args.size() == 4 && args[3] != L"--legacy" && args[3] != L"--mft")) {
+                std::cerr << "Usage: diskman-cli --scan <directory> [--legacy|--mft]\n";
                 return 2;
             }
             diskman::ScanProgress progress;
             std::stop_source stop;
-            const auto mode = args.size() == 4 && args[3] == L"--legacy" ? diskman::ScanMode::legacy : diskman::ScanMode::automatic;
+            const auto mode = args.size() == 4 ? (args[3] == L"--legacy" ? diskman::ScanMode::legacy : diskman::ScanMode::mftAssisted) : diskman::ScanMode::automatic;
             auto snapshot = diskman::scanDirectory(args[2], stop.get_token(), progress, 4, mode);
             const auto unknown = snapshot.nodes.empty() ? 0 : snapshot.nodes[0].unknownAllocation;
             std::cout << "Root: " << utf8(snapshot.root) << "\nFiles: " << snapshot.files
@@ -40,6 +40,12 @@ int main() {
                       << "\nShared links: " << snapshot.sharedLinks << "\nExtended directories: " << snapshot.metadataDirectories
                       << "\nFallback directories: " << snapshot.legacyDirectories << "\nErrors: " << snapshot.errors
                       << "\nSkipped: " << snapshot.skipped << "\nElapsed ms: " << snapshot.elapsedMs << '\n';
+            if(mode==diskman::ScanMode::mftAssisted){
+                std::cout<<"MFT index: "<<diskman::mftStatusName(snapshot.mftStatus)
+                    <<"\nMFT records (not file count): "<<snapshot.mftRecords<<"\nMFT directory references: "<<snapshot.mftDirectories
+                    <<"\nMFT scheduling hints used: "<<snapshot.mftHints<<"\nMFT index elapsed ms: "<<snapshot.mftElapsedMs
+                    <<"\nMFT Win32 error: "<<snapshot.mftError<<'\n';
+            }
             return snapshot.rootFailed ? 1 : 0;
         }
         const auto volumes = diskman::enumerateLocalVolumes();

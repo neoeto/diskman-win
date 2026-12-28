@@ -13,6 +13,7 @@ Item {
     required property bool dark
     property var chartData: []
     property bool sunburst: false
+    property bool fileAnalysis: false
     property bool allocated: false
     property int selectedRow: -1
     property int listHoverRow: -1
@@ -153,7 +154,7 @@ Item {
             }
             if(chart.sunburst) {
                 ctx.fillStyle=chart.ink;ctx.font="bold 12px sans-serif";ctx.textAlign="center";ctx.textBaseline="middle"
-                ctx.fillText("当前目录",width/2,height/2-5)
+                ctx.fillText(chart.fileAnalysis ? "匹配文件" : "当前目录",width/2,height/2-5)
                 ctx.fillStyle=chart.muted;ctx.font="10px sans-serif"
                 ctx.fillText(chart.allocated?"已知占用":"逻辑大小",width/2,height/2+12)
             }
@@ -204,7 +205,7 @@ Item {
             Text { Layout.fillWidth: true; visible: !!chart.hoverMark && !chart.hoverMark.data.aggregate; color: chart.ink; font.pixelSize: 12; text: chart.hoverMark && !chart.hoverMark.data.aggregate ? "已知占用："+chart.hoverMark.data.allocatedSize : "" }
             RowLayout {
                 Layout.fillWidth: true
-                Text { color: chart.muted; font.pixelSize: 11; text: "当前目录占比"; Layout.fillWidth: true }
+                Text { color: chart.muted; font.pixelSize: 11; text: chart.fileAnalysis ? "匹配文件占比" : "当前目录占比"; Layout.fillWidth: true }
                 Text { color: chart.ink; font.pixelSize: 12; font.weight: Font.DemiBold; text: chart.hoverMark ? (chart.hoverMark.data.ratio*100).toFixed(2)+"%" : "" }
             }
             Rectangle { Layout.fillWidth: true; height: 4; radius: 2; color: chart.outline; Rectangle { width: parent.width*(chart.hoverMark?Math.min(1,chart.hoverMark.data.ratio):0); height: parent.height; radius: 2; color: chart.hoverMark?chart.hoverMark.color:chart.accent } }

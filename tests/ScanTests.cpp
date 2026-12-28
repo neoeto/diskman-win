@@ -82,6 +82,18 @@ int main() {
     expect(single.nodes[0].allocatedBytes == result.nodes[0].allocatedBytes, "allocation independent of thread count");
     auto legacy = diskman::scanDirectory(dir.wstring(), stop.get_token(), progress, 4, diskman::ScanMode::legacy);
     expect(legacy.files == result.files && legacy.nodes[0].bytes == expected, "legacy logical result matches");
+    auto mftFallback=diskman::scanDirectory(dir.wstring(),stop.get_token(),progress,4,diskman::ScanMode::mftAssisted);
+    expect(mftFallback.mftStatus==diskman::MftStatus::unsupportedScope&&mftFallback.mftRecords==0,"MFT folder fallback without volume access");
+    expect(mftFallback.files==result.files&&mftFallback.directories==result.directories&&mftFallback.size(0)==result.size(0)&&
+        mftFallback.size(0,true)==result.size(0,true)&&mftFallback.nodes[0].unknownAllocation==result.nodes[0].unknownAllocation,"MFT fallback preserves scanner results");
+    for (diskman::NodeId id=1; id<result.nodes.size(); ++id) {
+        if (result.nodes[id].directory) continue;
+        expect(result.nodes[id].modifiedTicks != 0, "extended write time captured");
+        bool sameTime=false;
+        for (diskman::NodeId j=1; j<legacy.nodes.size(); ++j)
+            if (legacy.path(j)==result.path(id)) { sameTime=legacy.nodes[j].modifiedTicks==result.nodes[id].modifiedTicks; break; }
+        expect(sameTime, "legacy and extended timestamps agree");
+    }
     expect(legacy.metadataDirectories == 0 && legacy.legacyDirectories > 0 &&
         legacy.nodes[0].unknownAllocation == legacy.files && legacy.nodes[0].allocatedBytes == 0,
         "legacy unknown allocation is tracked");

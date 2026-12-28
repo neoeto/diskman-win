@@ -17,6 +17,7 @@ inline constexpr NodeId noNode = std::numeric_limits<NodeId>::max();
 struct ScanNode {
     std::uint64_t bytes = 0;  // Logical size, counted per directory entry.
     std::uint64_t allocatedBytes = 0; // Known allocation attributed once per file identity.
+    std::uint64_t modifiedTicks = 0; // Windows FILETIME (UTC), zero if unavailable.
     std::uint32_t nameOffset = 0;
     std::uint32_t nameLength = 0;
     NodeId parent = noNode;
@@ -27,7 +28,9 @@ struct ScanNode {
     std::uint32_t unknownAllocation = 0; // Number of entries with unknown allocation.
 };
 
-enum class ScanMode { automatic, legacy };
+enum class ScanMode { automatic, legacy, mftAssisted };
+enum class MftStatus { notRequested, indexing, ready, unsupportedScope, unsupportedVolume, accessDenied, ioError, invalidData, limitReached, cancelled };
+[[nodiscard]] const char* mftStatusName(MftStatus status) noexcept;
 
 struct FileIdentity {
     std::uint64_t volume = 0;
@@ -44,6 +47,9 @@ struct ScanIssue {
 struct ScanProgress {
     std::atomic<std::uint64_t> files{0}, directories{0}, bytes{0}, errors{0}, skipped{0};
     std::atomic<std::uint64_t> metadataDirectories{0}, legacyDirectories{0};
+    std::atomic<MftStatus> mftStatus{MftStatus::notRequested};
+    std::atomic<std::uint64_t> mftRecords{0}, mftDirectories{0}, mftHints{0}, mftElapsedMs{0};
+    std::atomic<std::uint32_t> mftError{0};
 };
 
 struct ScanSnapshot {
@@ -55,6 +61,9 @@ struct ScanSnapshot {
     std::vector<ScanIssue> issues; // Bounded diagnostic sample.
     std::uint64_t files = 0, directories = 0, errors = 0, skipped = 0, elapsedMs = 0;
     std::uint64_t metadataDirectories = 0, legacyDirectories = 0, sharedLinks = 0;
+    MftStatus mftStatus = MftStatus::notRequested;
+    std::uint64_t mftRecords = 0, mftDirectories = 0, mftHints = 0, mftElapsedMs = 0;
+    std::uint32_t mftError = 0;
     bool cancelled = false;
     bool rootFailed = false;
 

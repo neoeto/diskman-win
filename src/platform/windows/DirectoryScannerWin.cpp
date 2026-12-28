@@ -1,4 +1,5 @@
 #include "core/DirectoryScanner.h"
+#include "core/NtfsMft.h"
 #include <Windows.h>
 #include <algorithm>
 #include <array>
@@ -52,7 +53,7 @@ struct ThreadErrorMode {
     bool changed = SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &old) != FALSE;
     ~ThreadErrorMode() { if (changed) SetThreadErrorMode(old, nullptr); }
 };
-struct Task { NodeId id; std::wstring path; };
+struct Task { NodeId id; std::wstring path; std::uint64_t order=mftUnknownOrder; };
 struct Entry {
     std::wstring name;
     std::uint64_t bytes;
@@ -60,6 +61,8 @@ struct Entry {
     std::uint64_t allocation = 0;
     bool allocationKnown = false;
     FileIdentity identity;
+    std::uint64_t modifiedTicks = 0;
+    std::uint64_t order = mftUnknownOrder;
 };
 }
 
@@ -70,6 +73,8 @@ ScanSnapshot scanDirectory(const std::wstring& root, std::stop_token stop,
     progress.files = 0; progress.directories = 0; progress.bytes = 0;
     progress.errors = 0; progress.skipped = 0;
     progress.metadataDirectories = 0; progress.legacyDirectories = 0;
+    progress.mftStatus=MftStatus::notRequested;progress.mftRecords=0;progress.mftDirectories=0;
+    progress.mftHints=0;progress.mftElapsedMs=0;progress.mftError=0;
     ScanSnapshot snapshot;
     snapshot.root = normalizeRoot(root);
     const std::wstring native = L"\\\\?\\" + snapshot.root;
@@ -83,12 +88,37 @@ ScanSnapshot scanDirectory(const std::wstring& root, std::stop_token stop,
         return snapshot;
     }
     snapshot.names = snapshot.root;
+    MftIndex mft;
+    if(mode==ScanMode::mftAssisted){
+        mft=readMftIndex(snapshot.root,stop,progress);
+        if(mft.status==MftStatus::ready){
+            // Bounded preallocation reduces relocation of the compact node arena.
+            try{snapshot.nodes.reserve(static_cast<std::size_t>(std::min<std::uint64_t>(mft.records,500000)));}
+            catch(const std::bad_alloc&){} // Capacity is an optimization only.
+        }
+    }
+    const bool mftReady=mft.status==MftStatus::ready;
     ScanNode rootNode;
     rootNode.nameLength = static_cast<std::uint32_t>(snapshot.root.size());
     rootNode.directory = true;
     snapshot.nodes.push_back(rootNode);
     progress.directories = 1;
-    std::deque<Task> queue{{0, native}};
+    // Standard mode keeps its FIFO. The experimental MFT mode schedules only
+    // directories discovered through the same access-checked traversal, ordered
+    // by matched MFT record ordinal. Unmatched/new directories remain eligible.
+    std::deque<Task> queue;
+    std::vector<Task> mftQueue;
+    const auto lowerPriority=[](const Task& a,const Task& b){return a.order!=b.order?a.order>b.order:a.id>b.id;};
+    auto enqueue=[&](Task task){
+        if(mftReady){mftQueue.push_back(std::move(task));std::push_heap(mftQueue.begin(),mftQueue.end(),lowerPriority);}
+        else queue.push_back(std::move(task));
+    };
+    auto empty=[&]{return mftReady?mftQueue.empty():queue.empty();};
+    auto take=[&]{
+        if(mftReady){std::pop_heap(mftQueue.begin(),mftQueue.end(),lowerPriority);auto task=std::move(mftQueue.back());mftQueue.pop_back();return task;}
+        auto task=std::move(queue.front());queue.pop_front();return task;
+    };
+    enqueue({0,native});
     std::mutex mutex;
     std::condition_variable wake;
     unsigned active = 0;
@@ -118,6 +148,7 @@ ScanSnapshot scanDirectory(const std::wstring& root, std::stop_token stop,
             ScanNode node;
             node.bytes = entry.bytes;
             node.allocatedBytes = entry.allocationKnown ? entry.allocation : 0;
+            node.modifiedTicks = entry.modifiedTicks;
             node.nameOffset = offset;
             node.nameLength = static_cast<std::uint32_t>(entry.name.size());
             node.parent = task.id;
@@ -128,7 +159,10 @@ ScanSnapshot scanDirectory(const std::wstring& root, std::stop_token stop,
             snapshot.nodes[task.id].firstChild = id;
             if (entry.directory) {
                 ++directories;
-                if (!stop.stop_requested()) queue.push_back({id, join(task.path, entry.name)});
+                if (!stop.stop_requested()) {
+                    if(entry.order!=mftUnknownOrder)++progress.mftHints;
+                    enqueue({id,join(task.path,entry.name),entry.order});
+                }
             } else {
                 if (entry.allocationKnown) identities.push_back({entry.identity, id});
                 ++files;
@@ -195,6 +229,9 @@ ScanSnapshot scanDirectory(const std::wstring& root, std::stop_token stop,
                         Entry entry{std::wstring(name),
                             directory || info->EndOfFile.QuadPart < 0 ? 0ULL : static_cast<std::uint64_t>(info->EndOfFile.QuadPart),
                             directory};
+                        if (info->LastWriteTime.QuadPart > 0)
+                            entry.modifiedTicks = static_cast<std::uint64_t>(info->LastWriteTime.QuadPart);
+                        if(directory&&mftReady&&identityAvailable)entry.order=mft.order(volume.VolumeSerialNumber,info->FileId.Identifier);
                         if (!directory && identityAvailable && info->AllocationSize.QuadPart >= 0) {
                             entry.identity.volume = volume.VolumeSerialNumber;
                             std::memcpy(entry.identity.file.data(), info->FileId.Identifier, entry.identity.file.size());
@@ -218,7 +255,7 @@ ScanSnapshot scanDirectory(const std::wstring& root, std::stop_token stop,
         DWORD attr = GetFileAttributesW(task.path.c_str());
         if (attr == INVALID_FILE_ATTRIBUTES) { issue(task, GetLastError()); return; }
         if (attr & FILE_ATTRIBUTE_REPARSE_POINT) { ++progress.skipped; return; }
-        if (mode == ScanMode::automatic && extended(task)) return;
+        if (mode != ScanMode::legacy && extended(task)) return;
         ++progress.legacyDirectories;
         WIN32_FIND_DATAW data{};
         const auto wildcard = join(task.path, L"*");
@@ -245,7 +282,10 @@ ScanSnapshot scanDirectory(const std::wstring& root, std::stop_token stop,
                     const bool directory = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
                     const auto bytes = directory ? 0ULL :
                         (static_cast<std::uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
-                    batch.push_back({std::wstring(name), bytes, directory});
+                    Entry entry{std::wstring(name), bytes, directory};
+                    entry.modifiedTicks = (static_cast<std::uint64_t>(data.ftLastWriteTime.dwHighDateTime) << 32) |
+                        data.ftLastWriteTime.dwLowDateTime;
+                    batch.push_back(std::move(entry));
                     if (batch.size() == 256) commit(task, batch);
                 }
             }
@@ -264,10 +304,9 @@ ScanSnapshot scanDirectory(const std::wstring& root, std::stop_token stop,
                 Task task;
                 {
                     std::unique_lock lock(mutex);
-                    wake.wait(lock, [&] { return stop.stop_requested() || failed || !queue.empty() || active == 0; });
-                    if (stop.stop_requested() || failed || (queue.empty() && active == 0)) return;
-                    task = std::move(queue.front());
-                    queue.pop_front();
+                    wake.wait(lock, [&] { return stop.stop_requested() || failed || !empty() || active == 0; });
+                    if (stop.stop_requested() || failed || (empty() && active == 0)) return;
+                    task=take();
                     ++active;
                 }
                 enumerate(task);
@@ -328,6 +367,8 @@ ScanSnapshot scanDirectory(const std::wstring& root, std::stop_token stop,
     snapshot.errors = progress.errors.load(); snapshot.skipped = progress.skipped.load();
     snapshot.metadataDirectories = progress.metadataDirectories.load();
     snapshot.legacyDirectories = progress.legacyDirectories.load();
+    snapshot.mftStatus=progress.mftStatus.load();snapshot.mftRecords=progress.mftRecords.load();snapshot.mftDirectories=progress.mftDirectories.load();
+    snapshot.mftHints=progress.mftHints.load();snapshot.mftElapsedMs=progress.mftElapsedMs.load();snapshot.mftError=progress.mftError.load();
     snapshot.cancelled = stop.stop_requested();
     snapshot.elapsedMs = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - began).count());

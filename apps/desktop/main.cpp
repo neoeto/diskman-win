@@ -75,6 +75,113 @@ int main(int argc, char* argv[]) {
                      &app, [] { QCoreApplication::exit(1); }, Qt::QueuedConnection);
     engine.loadFromModule("DiskMan", "Main");
     volumes.refresh();
+    if (args.size() >= 3 && args[1] == "--mft-smoke" && !engine.rootObjects().isEmpty()) {
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+        if (!window) return 40;
+        window->setProperty("analysisMode", true);
+        window->setProperty("selectedRoot", args[2]);
+        scans.setMftMode(true);
+        QTimer::singleShot(15000, &app, [&app] { app.exit(41); });
+        QObject::connect(&scans, &ScanModel::changed, &app, [&scans, window, &app, args] {
+            if (scans.busy() || window->property("mftSmokeDone").toBool()) return;
+            window->setProperty("mftSmokeDone", true);
+            auto* choice = window->findChild<QObject*>("scanEngineChoice");
+            if (!scans.hasResults() || scans.treemap().isEmpty() || !choice ||
+                choice->property("currentIndex").toInt() != 1 ||
+                !scans.engineSummary().contains(QStringLiteral("已回退标准扫描"))) {
+                qWarning() << "MFT fallback smoke failed:" << scans.engineSummary(); app.exit(42); return;
+            }
+            QTimer::singleShot(400, &app, [window, &app, args] {
+                if (args.size() >= 4 && !window->grabWindow().save(args[3])) { app.exit(43); return; }
+                qInfo() << "DiskMan MFT folder fallback smoke passed"; app.exit(0);
+            });
+        });
+        QTimer::singleShot(0, &app, [&scans, args] { scans.startScan(args[2]); });
+    }
+    if(args.size()>=3 && args[1]=="--entry-actions-smoke" && !engine.rootObjects().isEmpty()) {
+        auto* window=qobject_cast<QQuickWindow*>(engine.rootObjects().first());if(!window)return 30;
+        window->setProperty("analysisMode",true);window->setProperty("selectedRoot",args[2]);
+        QTimer::singleShot(15000,&app,[&app]{app.exit(31);});
+        QObject::connect(&scans,&ScanModel::changed,&app,[&scans,window,&app,args]{
+            if(scans.busy()||window->property("entryActionsSmokeDone").toBool())return;
+            window->setProperty("entryActionsSmokeDone",true);
+            const auto path=QDir::toNativeSeparators(QDir(args[2]).filePath("sample.pdf"));int row=-1;
+            auto roles=scans.roleNames();int pathRole=roles.key("entryPath",0);
+            for(int i=0;i<scans.count();++i)if(scans.data(scans.index(i),pathRole).toString()==path){row=i;break;}
+            auto* page=window->findChild<QObject*>("analysisPage");
+            if(row<0||!page||!QMetaObject::invokeMethod(page,"selectEntry",Q_ARG(QVariant,QVariant(row)),Q_ARG(QVariant,QVariant(path)))||
+               !QMetaObject::invokeMethod(page,"showEntryProperties")){app.exit(32);return;}
+            QTimer::singleShot(300,&app,[window,page,path,args,&scans,&app]{
+                window->grabWindow();auto* dialog=window->findChild<QObject*>("entryPropertiesDialog");
+                if(!dialog||!dialog->property("visible").toBool()){app.exit(33);return;}
+                if(args.size()>=4&&!window->grabWindow().save(args[3])){app.exit(34);return;}
+                QMetaObject::invokeMethod(dialog,"close");
+                if(!QMetaObject::invokeMethod(page,"requestRecycle")){app.exit(35);return;}
+                QTimer::singleShot(300,&app,[window,page,path,args,&scans,&app]{
+                    auto* review=window->findChild<QObject*>("entryRecycleDialog");
+                    auto details=page->property("operationDetails");auto map=details.metaType()==QMetaType::fromType<QJSValue>()?details.value<QJSValue>().toVariant().toMap():details.toMap();
+                    if(!review||!review->property("visible").toBool()||!map.value("ready").toBool()){qWarning()<<"Recycle review unavailable"<<map;app.exit(36);return;}
+                    if(args.size()>=5&&!window->grabWindow().save(args[4])){app.exit(34);return;}
+                    if(!QMetaObject::invokeMethod(review,"reject")||!QFile::exists(path)||scans.actionBusy()){app.exit(37);return;}
+                    qInfo()<<"DiskMan entry actions smoke test passed (properties, recycle preview, cancel; no deletion)";app.exit(0);
+                });
+            });
+        });
+        QTimer::singleShot(0,&app,[&scans,args]{scans.startScan(args[2]);});
+    }
+    if (args.size() >= 3 && args[1] == "--file-analysis-smoke" && !engine.rootObjects().isEmpty()) {
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+        if (!window) return 20;
+        window->setProperty("analysisMode",true);
+        window->setProperty("selectedRoot",args[2]);
+        auto* page = window->findChild<QObject*>("analysisPage");
+        if (!page) return 20;
+        QTimer::singleShot(15000,&app,[&app]{app.exit(21);});
+        auto phase=std::make_shared<int>(0);
+        QObject::connect(&scans,&ScanModel::changed,&app,[&scans, window, page, &app, args, phase] {
+            if (scans.busy() || scans.filterBusy()) return;
+            if (*phase==0) {
+                if (!scans.hasResults()) { app.exit(22); return; }
+                *phase=1;
+                if (!QMetaObject::invokeMethod(page,"openFileAnalysis")) app.exit(22);
+            } else if (*phase==1) {
+                if (!scans.fileAnalysis() || scans.count()<1 || scans.categories().size()!=static_cast<qsizetype>(diskman::categoryCount)) {app.exit(23);return;}
+                *phase=2;
+                QTimer::singleShot(400,&app,[&scans,window,page,&app,args] {
+                    window->grabWindow();
+                    if(args.size()>=4 && !window->grabWindow().save(args[3])) {app.exit(24);return;}
+                    // Fixture contains a uniquely named PDF, so combine text and category.
+                    page->setProperty("categoryView",false);
+                    auto* search=page->findChild<QObject*>("fileSearch");
+                    auto* category=page->findChild<QObject*>("fileCategory");
+                    if(!search || !category) {app.exit(25);return;}
+                    search->setProperty("text","REPORT");
+                    category->setProperty("currentIndex",static_cast<int>(diskman::FileCategory::document)+1);
+                    if(!QMetaObject::invokeMethod(page,"applyFilter")) app.exit(25);
+                });
+            } else if (*phase==2) {
+                if(scans.count()!=1 || scans.treemap().size()!=1 || !scans.fileAnalysis()) {app.exit(25);return;}
+                *phase=3;
+                QTimer::singleShot(400,&app,[window,page,&scans,&app,args] {
+                    window->grabWindow();
+                    if(args.size()>=5 && !window->grabWindow().save(args[4])) {app.exit(24);return;}
+                    page->setProperty("sunburstMode",true);
+                    QTimer::singleShot(150,&app,[window,&scans,&app,args] {
+                        auto* chart=window->findChild<QObject*>("analysisChart");
+                        if(!chart || !chart->property("sunburst").toBool() || !hoverFirstChartRegion(chart,true)) {app.exit(27);return;}
+                        QTimer::singleShot(400,&app,[window,chart,&scans,&app,args] {
+                            if(!chart->property("tooltipReady").toBool()) {app.exit(28);return;}
+                            if(args.size()>=6 && !window->grabWindow().save(args[5])) {app.exit(24);return;}
+                            scans.leaveFileAnalysis();
+                            if(scans.fileAnalysis()) {app.exit(26);return;}
+                            qInfo()<<"DiskMan file analysis smoke test passed (category, filters, both charts)";app.exit(0);
+                        });
+                    });
+                });
+            }
+        });
+        QTimer::singleShot(0,&app,[&scans,args]{scans.startScan(args[2]);});
+    }
     // Developer-only smoke test: exercise the same models and QML as the UI.
     if (cleanupSmoke && !engine.rootObjects().isEmpty()) {
         auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().first());

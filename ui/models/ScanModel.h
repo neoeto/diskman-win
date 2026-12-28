@@ -1,5 +1,7 @@
 #pragma once
 #include "core/DirectoryScanner.h"
+#include "core/FileAnalysis.h"
+#include "core/FileActions.h"
 #include <QAbstractListModel>
 #include <QFutureWatcher>
 #include <QString>
@@ -29,6 +31,16 @@ class ScanModel final : public QAbstractListModel {
     Q_PROPERTY(QString elapsedText READ elapsedText NOTIFY changed)
     Q_PROPERTY(int count READ count NOTIFY changed)
     Q_PROPERTY(QVariantList treemap READ treemap NOTIFY changed)
+    Q_PROPERTY(bool fileAnalysis READ fileAnalysis NOTIFY changed)
+    Q_PROPERTY(bool filterBusy READ filterBusy NOTIFY changed)
+    Q_PROPERTY(QString filterStatus READ filterStatus NOTIFY changed)
+    Q_PROPERTY(QVariantList categories READ categories NOTIFY changed)
+    Q_PROPERTY(QString filteredSize READ filteredSize NOTIFY changed)
+    Q_PROPERTY(int activeCategory READ activeCategory NOTIFY changed)
+    Q_PROPERTY(bool actionBusy READ actionBusy NOTIFY changed)
+    Q_PROPERTY(QString actionStatus READ actionStatus NOTIFY changed)
+    Q_PROPERTY(bool mftMode READ mftMode WRITE setMftMode NOTIFY changed)
+    Q_PROPERTY(QString engineSummary READ engineSummary NOTIFY changed)
 public:
     explicit ScanModel(QObject* parent = nullptr);
     ~ScanModel() override;
@@ -38,7 +50,7 @@ public:
     QHash<int, QByteArray> roleNames() const override;
     bool busy() const { return busy_; }
     bool hasResults() const { return snapshot_ && !snapshot_->nodes.empty(); }
-    bool canUp() const { return hasResults() && !largest_ && current_ != 0; }
+    bool canUp() const { return hasResults() && !largest_ && !fileAnalysis_ && current_ != 0; }
     bool largest() const { return largest_; }
     bool allocatedMode() const { return allocated_; }
     bool canAllocated() const { return hasResults() && snapshot_->metadataDirectories > 0 &&
@@ -55,6 +67,17 @@ public:
     QStringList issueDetails() const;
     QString elapsedText() const;
     QVariantList treemap() const { return treemap_; }
+    bool fileAnalysis() const { return fileAnalysis_; }
+    bool filterBusy() const { return filterBusy_; }
+    QString filterStatus() const { return filterStatus_; }
+    QVariantList categories() const { return categories_; }
+    QString filteredSize() const;
+    int activeCategory() const { return query_.category; }
+    bool actionBusy() const { return actionBusy_; }
+    QString actionStatus() const { return actionStatus_; }
+    bool mftMode() const { return mftMode_; }
+    void setMftMode(bool value);
+    QString engineSummary() const;
     Q_INVOKABLE void startScan(const QString& path);
     Q_INVOKABLE void startFolder(const QUrl& url);
     Q_INVOKABLE void cancel();
@@ -62,15 +85,42 @@ public:
     Q_INVOKABLE void up();
     Q_INVOKABLE void showLargest(bool show);
     Q_INVOKABLE void setAllocatedMode(bool show);
+    Q_INVOKABLE void applyFileFilter(const QString& text, bool searchPath, int category, double minimumMiB, int olderDays, int sort);
+    Q_INVOKABLE void leaveFileAnalysis();
+    Q_INVOKABLE void cancelFileFilter();
+    Q_INVOKABLE QVariantMap entryDetails(int row, const QString& path) const;
+    Q_INVOKABLE void copyEntryPath(int row, const QString& path);
+    Q_INVOKABLE void revealEntry(int row, const QString& path);
+    Q_INVOKABLE QVariantMap prepareEntryRecycle(int row, const QString& path);
+    Q_INVOKABLE void cancelEntryRecycle();
+    Q_INVOKABLE void confirmEntryRecycle();
 signals:
     void changed();
 private:
     using Snapshot = std::shared_ptr<diskman::ScanSnapshot>;
     struct Result { Snapshot snapshot; QString error; };
-    enum Role { Node = Qt::UserRole + 1, Name, Directory, Size, Ratio, Path, Note };
+    enum Role { Node = Qt::UserRole + 1, Name, Directory, Size, Ratio, Path, Note, Modified, Category };
     void updateRows();
     void updateTreemap();
+    void runFileQuery();
+    void updateCategories();
+    diskman::NodeId validEntry(int row, const QString& expectedPath) const;
+    QFutureWatcher<diskman::RecycleResult> actionWatcher_;
+    diskman::RecyclePreview preview_;
+    bool actionBusy_ = false;
+    QString actionStatus_;
+    bool mftMode_ = false;
     QFutureWatcher<Result> watcher_;
+    struct QueryResult { diskman::FileQueryResult result; QString error; };
+    QFutureWatcher<QueryResult> filterWatcher_;
+    std::stop_source filterStop_;
+    diskman::FileQuery query_;
+    diskman::FileCategoryStats matched_;
+    std::array<diskman::FileCategoryStats, diskman::categoryCount> categoryStats_{};
+    QVariantList categories_;
+    std::vector<std::size_t> chartRows_;
+    QString filterStatus_;
+    bool fileAnalysis_ = false, filterBusy_ = false;
     QTimer timer_;
     std::shared_ptr<diskman::ScanProgress> progress_;
     std::stop_source stop_;

@@ -15,7 +15,11 @@ add_library(diskman_core STATIC
     src/platform/windows/VolumeProvider.cpp
     src/core/VolumeInfo.cpp
     src/core/DirectoryScanner.cpp
+    src/core/NtfsMft.cpp
+    src/core/FileAnalysis.cpp
     src/platform/windows/DirectoryScannerWin.cpp
+    src/platform/windows/NtfsMftWin.cpp
+    src/platform/windows/FileActionsWin.cpp
     src/platform/windows/CleanupWin.cpp
 )
 find_package(Threads REQUIRED)
@@ -72,6 +76,15 @@ if(DISKMAN_BUILD_TESTS)
     add_executable(diskman-scan-tests tests/ScanTests.cpp)
     target_link_libraries(diskman-scan-tests PRIVATE diskman_core)
     add_test(NAME scan-tests COMMAND diskman-scan-tests)
+    add_executable(diskman-mft-tests tests/NtfsMftTests.cpp)
+    target_link_libraries(diskman-mft-tests PRIVATE diskman_core)
+    add_test(NAME mft-tests COMMAND diskman-mft-tests)
+    add_executable(diskman-file-analysis-tests tests/FileAnalysisTests.cpp)
+    target_link_libraries(diskman-file-analysis-tests PRIVATE diskman_core)
+    add_test(NAME file-analysis-tests COMMAND diskman-file-analysis-tests)
+    add_executable(diskman-file-actions-tests tests/FileActionsTests.cpp)
+    target_link_libraries(diskman-file-actions-tests PRIVATE diskman_core)
+    add_test(NAME file-actions-tests COMMAND diskman-file-actions-tests)
     add_executable(diskman-cleanup-tests tests/CleanupTests.cpp)
     target_link_libraries(diskman-cleanup-tests PRIVATE diskman_core)
     add_test(NAME cleanup-tests COMMAND diskman-cleanup-tests)
