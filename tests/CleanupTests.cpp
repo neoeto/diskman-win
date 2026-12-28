@@ -6,9 +6,50 @@
 #include <stdexcept>
 
 namespace fs = std::filesystem;
+namespace {
+// Report the failing environment without retrying with weaker access or
+// allowing aliases/reparse points. The actual guard remains the authority.
+void reportFixturePath(const fs::path& root) {
+    std::wcerr << L"Cleanup fixture root: " << root.wstring() << L'\n'
+               << L"Drive type: " << GetDriveTypeW(root.root_path().c_str()) << L'\n';
+    for (auto path = root; !path.empty(); path = path.parent_path()) {
+        std::wcerr << L"  " << path.wstring();
+        const auto nativePath = L"\\\\?\\" + path.wstring();
+        const auto handle = CreateFileW(nativePath.c_str(), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (handle == INVALID_HANDLE_VALUE) {
+            std::wcerr << L" | Open error=" << GetLastError();
+        } else {
+            FILE_ATTRIBUTE_TAG_INFO attributes{};
+            if (GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &attributes, sizeof(attributes)))
+                std::wcerr << L" | Attributes=0x" << std::hex << attributes.FileAttributes << std::dec;
+            else std::wcerr << L" | Attributes error=" << GetLastError();
+            const auto required = GetFinalPathNameByHandleW(handle, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+            if (required) {
+                std::wstring resolved(required, L'\0');
+                const auto length = GetFinalPathNameByHandleW(handle, resolved.data(), required, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+                if (length && length < required) {
+                    resolved.resize(length);
+                    std::wcerr << L" | Resolved=" << resolved;
+                } else std::wcerr << L" | Final path error=" << GetLastError();
+            } else std::wcerr << L" | Final path error=" << GetLastError();
+            FILE_ID_INFO identity{};
+            if (!GetFileInformationByHandleEx(handle, FileIdInfo, &identity, sizeof(identity)))
+                std::wcerr << L" | File ID error=" << GetLastError();
+            CloseHandle(handle);
+        }
+        std::wcerr << L'\n';
+        if (path == path.root_path()) break;
+    }
+}
+}
 int main() {
-    const auto dir = fs::temp_directory_path() / (L"DiskManCleanupTest-" +
-        std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    // CTest runs in the build directory, just like FileActionsTests. The test
+    // must not depend on a runner's TEMP path (which may contain aliases,
+    // redirected directories or short DOS names rejected by the safety guard).
+    const auto dir = (fs::current_path() / (L"DiskManCleanupTest-" +
+        std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()))).make_preferred();
     if (!fs::create_directory(dir)) throw std::runtime_error("fixture creation failed");
     struct Fixture { fs::path path; ~Fixture() { std::error_code ec; fs::remove_all(path, ec); } } fixture{dir};
     const auto root = dir / L"allowed", other = dir / L"outside";
@@ -44,9 +85,17 @@ int main() {
     diskman::CleanupProgress progress;
     auto plan = diskman::scanCleanup({rule}, stop.get_token(), progress);
     expect(plan.groups.size() == 1 && plan.groups[0].available, "allowed root opened");
-    if (plan.groups.empty() || !plan.groups[0].available) return 1;
+    if (plan.groups.empty() || !plan.groups[0].available) {
+        reportFixturePath(root);
+        return 1;
+    }
     expect(plan.groups[0].files.size() == 5, "only old matching files");
     expect(fs::exists(root / L"delete.tmp"), "scan is read-only");
+    auto noncanonical = rule;
+    noncanonical.root = (root / L".." / L"allowed").wstring();
+    const auto refused = diskman::scanCleanup({noncanonical}, stop.get_token(), progress);
+    expect(refused.groups.size() == 1 && !refused.groups[0].available && refused.groups[0].files.empty(),
+        "noncanonical root refused");
     auto empty = diskman::executeCleanup(plan, {false}, stop.get_token(), progress);
     expect(empty.selected == 0 && empty.removed == 0, "unchecked group not removed");
     auto forged = plan;
