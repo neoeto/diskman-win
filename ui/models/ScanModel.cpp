@@ -205,8 +205,8 @@ QString ScanModel::elapsedText() const {
                             : static_cast<double>(snapshot_->elapsedMs);
     return QString::number(ms / 1000, 'f', 1) + QStringLiteral(" 秒");
 }
-void ScanModel::startFolder(const QUrl& url) {
-    if (url.isLocalFile()) startScan(QDir::toNativeSeparators(url.toLocalFile()));
+QString ScanModel::localFolderPath(const QUrl& url) const {
+    return url.isLocalFile() ? QDir::toNativeSeparators(url.toLocalFile()) : QString{};
 }
 void ScanModel::startScan(const QString& path) {
     if (busy_ || filterBusy_ || actionBusy_) return;

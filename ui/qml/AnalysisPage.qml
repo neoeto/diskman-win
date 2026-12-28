@@ -13,6 +13,7 @@ ColumnLayout {
     required property color accent
     required property bool dark
     property string initialPath: ""
+    readonly property bool pendingPath: !scanModel.busy && pathInput.text.trim().length > 0 && pathInput.text.trim() !== scanModel.rootPath
     property string selectedFile: ""
     property int selectedRow: -1
     property int listHoverRow: -1
@@ -20,6 +21,10 @@ ColumnLayout {
     property bool categoryView: false
     property var selectionDetails: (selectedRow >= 0 && selectedFile.length && !scanModel.actionBusy) ? scanModel.entryDetails(selectedRow,selectedFile) : ({})
     property var operationDetails: ({})
+    function chooseFolder(folderUrl) {
+        const path = scanModel.localFolderPath(folderUrl)
+        if (path.length) pathInput.text = path
+    }
     function openEntryMenu() {
         if (page.selectionDetails.path && !scanModel.actionBusy) entryMenu.popup()
     }
@@ -72,11 +77,58 @@ ColumnLayout {
         }
     }
     component FilterCombo: ComboBox {
+        id: combo
         implicitHeight: 32
         font.pixelSize: 12
+        hoverEnabled: true
         palette.text: page.ink; palette.buttonText: page.ink; palette.base: page.surface; palette.button: page.surface
-        palette.window: page.surface; palette.windowText: page.ink; palette.highlight: page.accent; palette.highlightedText: "white"
-        background: Rectangle { color: page.surface; border.color: parent.activeFocus ? page.accent : page.outline; radius: 6 }
+        palette.window: page.surface; palette.windowText: page.ink; palette.highlight: page.accent; palette.highlightedText: page.ink
+        palette.dark: page.ink
+        background: Rectangle { color: page.surface; border.color: combo.activeFocus || combo.popup.visible ? page.accent : page.outline; radius: 6 }
+        contentItem: Text {
+            text: combo.displayText; font: combo.font
+            color: combo.enabled ? page.ink : page.muted
+            leftPadding: 8; rightPadding: 2; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
+        }
+        delegate: ItemDelegate {
+            id: option
+            required property int index
+            required property string modelData
+            readonly property bool chosen: combo.currentIndex === index
+            objectName: combo.objectName + "Option" + index
+            text: modelData
+            width: ListView.view ? ListView.view.width : combo.width
+            implicitHeight: 34
+            hoverEnabled: true
+            highlighted: combo.highlightedIndex === index
+            contentItem: Text {
+                text: option.text; font.pixelSize: combo.font.pixelSize
+                font.weight: option.chosen ? Font.DemiBold : Font.Normal
+                color: page.ink; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
+            }
+            background: Rectangle {
+                radius: 5
+                color: option.chosen ? (page.dark ? "#293b58" : "#dce9ff")
+                    : option.highlighted || option.hovered ? (page.dark ? "#343c49" : "#edf2fa") : page.surface
+                Rectangle {
+                    visible: option.chosen; width: 3; height: parent.height - 12
+                    anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
+                    radius: 2; color: page.accent
+                }
+            }
+        }
+        popup: Popup {
+            y: combo.height + 3; width: combo.width; padding: 4
+            height: Math.min(contentItem.implicitHeight + topPadding + bottomPadding, combo.Window.height - 16)
+            topMargin: 8; bottomMargin: 8
+            contentItem: ListView {
+                clip: true; implicitHeight: contentHeight
+                model: combo.delegateModel; currentIndex: combo.highlightedIndex
+                highlightMoveDuration: 0
+                ScrollIndicator.vertical: ScrollIndicator { }
+            }
+            background: Rectangle { color: page.surface; border.color: page.outline; radius: 7 }
+        }
     }
     component FilterField: TextField {
         implicitHeight: 32; font.pixelSize: 12
@@ -98,6 +150,7 @@ ColumnLayout {
         Layout.fillWidth: true
         TextField {
             id: pathInput
+            objectName: "analysisPathInput"
             Layout.fillWidth: true
             implicitHeight: 37
             text: page.initialPath
@@ -106,7 +159,6 @@ ColumnLayout {
             selectByMouse: true
             enabled: !scanModel.busy && !scanModel.filterBusy && !scanModel.actionBusy
             background: Rectangle { color: page.surface; radius: 6; border.color: pathInput.activeFocus ? page.accent : page.outline }
-            onAccepted: if (!scanModel.busy) scanModel.startScan(text)
         }
         FilterCombo {
             id: engineChoice
@@ -114,30 +166,30 @@ ColumnLayout {
             model: ["标准扫描", "MFT 辅助（实验）"]
             currentIndex: scanModel.mftMode ? 1 : 0
             enabled: !scanModel.busy && !scanModel.filterBusy && !scanModel.actionBusy
-            Layout.preferredWidth: 146; implicitHeight: 37
+            Layout.preferredWidth: 170; implicitHeight: 37
             onActivated: scanModel.mftMode = currentIndex === 1
-            ToolTip.visible: hovered; ToolTip.delay: 500
+            ToolTip.visible: hovered && !popup.visible; ToolTip.delay: 500
             ToolTip.text: "MFT 辅助仅适用于本地固定 NTFS 整卷，权限不足或不支持时回退标准扫描。"
         }
         PrimaryButton { text: "选择目录"; secondary: true; enabled: !scanModel.busy && !scanModel.filterBusy && !scanModel.actionBusy; onClicked: folderDialog.open() }
         PrimaryButton {
+            objectName: "startScanButton"
             text: scanModel.busy ? "取消扫描" : "开始扫描"
             enabled: !scanModel.filterBusy && !scanModel.actionBusy && (scanModel.busy || pathInput.text.trim().length > 0)
             onClicked: {
                 page.selectedFile = ""
                 if (scanModel.busy) scanModel.cancel()
-                else scanModel.startScan(pathInput.text)
+                else {
+                    scanModel.startScan(pathInput.text)
+                    if (scanModel.busy) pathInput.text = scanModel.rootPath
+                }
             }
         }
     }
     FolderDialog {
         id: folderDialog
         title: "选择需要分析的目录"
-        onAccepted: {
-            page.selectedFile = ""
-            scanModel.startFolder(selectedFolder)
-            pathInput.text = scanModel.rootPath
-        }
+        onAccepted: page.chooseFolder(selectedFolder)
     }
     Menu {
         id: entryMenu
@@ -239,7 +291,12 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         BusyIndicator { running: scanModel.busy || scanModel.filterBusy || scanModel.actionBusy; visible: running; implicitWidth: 22; implicitHeight: 22 }
-        Text { text: scanModel.filterStatus.length ? scanModel.filterStatus : scanModel.status; color: page.ink; font.pixelSize: 12; Layout.fillWidth: true; elide: Text.ElideRight }
+        Text {
+            text: page.pendingPath && !scanModel.filterBusy && !scanModel.actionBusy
+                ? (scanModel.hasResults ? "目录已更改，点击开始扫描 · 当前展示上次扫描结果" : "已选择目录，请点击开始扫描")
+                : scanModel.filterStatus.length ? scanModel.filterStatus : scanModel.status
+            color: page.pendingPath ? page.accent : page.ink; font.pixelSize: 12; Layout.fillWidth: true; elide: Text.ElideRight
+        }
         Button {
             text: scanModel.issuesText
             enabled: scanModel.issueDetails.length > 0
@@ -383,7 +440,7 @@ ColumnLayout {
                     Text {
                         anchors.centerIn: parent; width: Math.max(0,parent.width-12); horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
                         visible: scanModel.fileAnalysis && page.categoryView ? scanModel.categories.length === 0 : scanModel.treemap.length === 0
-                        text: scanModel.filterBusy ? "正在筛选…" : scanModel.fileAnalysis ? "没有可绘制的匹配数据" : scanModel.busy ? "正在扫描…" : scanModel.hasResults ? "当前目录没有可视化的非零大小项目" : "选择目录开始空间分析"
+                        text: scanModel.filterBusy ? "正在筛选…" : scanModel.fileAnalysis ? "没有可绘制的匹配数据" : scanModel.busy ? "正在扫描…" : scanModel.hasResults ? "当前目录没有可视化的非零大小项目" : "选择目录后点击开始扫描"
                         color: page.muted; font.pixelSize: 13
                     }
                 }
@@ -477,7 +534,7 @@ ColumnLayout {
                 Text {
                     anchors.centerIn: parent
                     visible: entries.count === 0
-                    text: scanModel.filterBusy ? "正在筛选…" : scanModel.fileAnalysis ? "没有匹配文件" : scanModel.busy ? "扫描进行中…" : scanModel.hasResults ? "该目录没有可显示的项目" : "选择目录开始只读扫描"
+                    text: scanModel.filterBusy ? "正在筛选…" : scanModel.fileAnalysis ? "没有匹配文件" : scanModel.busy ? "扫描进行中…" : scanModel.hasResults ? "该目录没有可显示的项目" : "选择目录后点击开始扫描"
                     color: page.muted; font.pixelSize: 14
                 }
             }

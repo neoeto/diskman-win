@@ -79,7 +79,7 @@ public:
     void setMftMode(bool value);
     QString engineSummary() const;
     Q_INVOKABLE void startScan(const QString& path);
-    Q_INVOKABLE void startFolder(const QUrl& url);
+    Q_INVOKABLE QString localFolderPath(const QUrl& url) const;
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void openNode(quint32 id);
     Q_INVOKABLE void up();

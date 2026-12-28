@@ -6,6 +6,8 @@
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QQuickItem>
+#include <QColor>
 #include <QTimer>
 #include <QDebug>
 #include <QDir>
@@ -15,6 +17,29 @@
 #include <cmath>
 
 namespace {
+QQuickItem* findVisualItem(QQuickItem* root, const QString& name) {
+    if (!root) return nullptr;
+    if (root->objectName() == name) return root;
+    for (auto* child : root->childItems())
+        if (auto* item = findVisualItem(child, name)) return item;
+    return nullptr;
+}
+
+bool verifyComboColors(QQuickWindow* window, bool dark) {
+    const auto ink = QColor(dark ? "#f2f4f8" : "#172134");
+    const auto selection = QColor(dark ? "#293b58" : "#dce9ff");
+    for (int index = 0; index < 2; ++index) {
+        auto* option = findVisualItem(window->contentItem(), QStringLiteral("scanEngineChoiceOption%1").arg(index));
+        if (!option || !option->isVisible()) return false;
+        auto* label = option->property("contentItem").value<QObject*>();
+        auto* background = option->property("background").value<QObject*>();
+        if (!label || !background || label->property("color").value<QColor>() != ink ||
+            option->property("chosen").toBool() != (index == 1)) return false;
+        if (index == 1 && background->property("color").value<QColor>() != selection) return false;
+    }
+    return true;
+}
+
 // Drive the same chart hit-test used by the pointer, without moving the user's cursor.
 bool hoverFirstChartRegion(QObject* chart, bool sunburst) {
     const auto value = chart->property("marks");
@@ -75,6 +100,64 @@ int main(int argc, char* argv[]) {
                      &app, [] { QCoreApplication::exit(1); }, Qt::QueuedConnection);
     engine.loadFromModule("DiskMan", "Main");
     volumes.refresh();
+    if (args.size() >= 3 && args[1] == "--analysis-controls-smoke" && !engine.rootObjects().isEmpty()) {
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+        if (!window) return 50;
+        window->setProperty("analysisMode", true);
+        window->setProperty("dark", false);
+        scans.setMftMode(true);
+        auto* page = window->findChild<QObject*>("analysisPage");
+        auto* input = window->findChild<QObject*>("analysisPathInput");
+        auto* button = window->findChild<QObject*>("startScanButton");
+        auto* choice = window->findChild<QObject*>("scanEngineChoice");
+        auto* popup = choice ? choice->property("popup").value<QObject*>() : nullptr;
+        if (!page || !input || !button || !popup) return 50;
+        const auto path = QDir::toNativeSeparators(QDir(args[2]).absolutePath());
+        QTimer::singleShot(15000, &app, [&app] { app.exit(51); });
+        QTimer::singleShot(0, &app, [&, window, page, input, button, popup, path] {
+            // A native FolderDialog only exposes selectedFolder after an actual selection.
+            // Invoke the same handler with a fixture URL without opening a system dialog.
+            const auto url = QUrl::fromLocalFile(QDir::fromNativeSeparators(path));
+            const bool accepted = QMetaObject::invokeMethod(page, "chooseFolder", Q_ARG(QVariant, QVariant(url)));
+            if (!accepted ||
+                input->property("text").toString() != path || scans.busy() || !scans.rootPath().isEmpty()) {
+                qWarning() << "Folder selection failed:" << accepted << url << input->property("text")
+                           << path << scans.busy() << scans.rootPath(); app.exit(52); return;
+            }
+            QTimer::singleShot(350, &app, [&, window, page, input, button, popup, path] {
+                if (scans.busy() || scans.hasResults() || !page->property("pendingPath").toBool() ||
+                    !QMetaObject::invokeMethod(popup, "open")) { app.exit(52); return; }
+                QTimer::singleShot(350, &app, [&, window, page, input, button, popup, path] {
+                    window->grabWindow();
+                    if (!verifyComboColors(window, false) || (args.size() >= 4 && !window->grabWindow().save(args[3]))) {
+                        qWarning() << "Light dropdown validation failed"; app.exit(53); return;
+                    }
+                    window->setProperty("dark", true);
+                    QTimer::singleShot(350, &app, [&, window, page, input, button, popup, path] {
+                        if (!verifyComboColors(window, true) || (args.size() >= 5 && !window->grabWindow().save(args[4]))) {
+                            qWarning() << "Dark dropdown validation failed"; app.exit(54); return;
+                        }
+                        QMetaObject::invokeMethod(popup, "close");
+                        QObject::connect(&scans, &ScanModel::changed, &app, [&, page, path] {
+                            if (scans.busy() || page->property("controlsSmokeDone").toBool()) return;
+                            page->setProperty("controlsSmokeDone", true);
+                            if (!scans.hasResults() || scans.rootPath() != path) { app.exit(55); return; }
+                            const auto count = scans.count();
+                            // Selecting another directory must retain the previous scan until the button is pressed.
+                            const auto other = QDir::toNativeSeparators(QDir(path).absoluteFilePath(".."));
+                            const auto otherUrl = QUrl::fromLocalFile(QDir::fromNativeSeparators(other));
+                            if (!QMetaObject::invokeMethod(page, "chooseFolder", Q_ARG(QVariant, QVariant(otherUrl))) ||
+                                scans.busy() || scans.rootPath() != path ||
+                                scans.count() != count || !page->property("pendingPath").toBool()) { app.exit(56); return; }
+                            qInfo() << "DiskMan scan controls smoke passed (manual start, retained results, light/dark dropdown)";
+                            app.exit(0);
+                        });
+                        if (!QMetaObject::invokeMethod(button, "clicked") || !scans.busy()) { app.exit(55); return; }
+                    });
+                });
+            });
+        });
+    }
     if (args.size() >= 3 && args[1] == "--mft-smoke" && !engine.rootObjects().isEmpty()) {
         auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
         if (!window) return 40;
