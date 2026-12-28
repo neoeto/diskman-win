@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - 'v*'
+  # Optional validation of the current branch without publishing a Release.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -23,8 +25,12 @@ jobs:
     env:
       RELEASE_TAG: ${{ github.ref_name }}
     steps:
-      - name: Validate version tag
+      - name: Determine build version
         run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            "RELEASE_VERSION=0.0.0-ci.$env:GITHUB_RUN_NUMBER" >> $env:GITHUB_ENV
+            return
+          }
           if ($env:RELEASE_TAG -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$') {
             throw 'Expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-prerelease'
           }
@@ -74,8 +80,18 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Upload smoke test logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diskman-smoke-diagnostics
+          path: out/release/*-smoke/*.log
+          if-no-files-found: ignore
+          retention-days: 14
+
   publish:
     needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write

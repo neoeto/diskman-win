@@ -46,7 +46,9 @@ $cmake = "D:\Qt\Tools\CMake_64\bin\cmake.exe"
 
 ### GitHub Release 自动发行
 
-工作流位于 `.github/workflows/release.yml`。仅在推送 `v*` 版本 tag 时触发（不随普通分支 push 触发），要求版本格式为 `v主版本.次版本.修订版本`，可附带预发行后缀，例如 `v0.2.0-beta.1`。
+工作流位于 `.github/workflows/release.yml`。仅推送 `v*` 版本 tag 才会自动发行（不随普通分支 push 触发），要求版本格式为 `v主版本.次版本.修订版本`，可附带预发行后缀，例如 `v0.2.0-beta.1`。
+
+发行前可在 GitHub Actions → Build Windows Release → Run workflow 手动验证 `main` 等分支。手动运行会完整构建、测试、打包并生成可下载的 artifact，但不会发布 Release；遇到冒烟测试失败时可下载诊断日志 artifact。确认通过后再推送新版本 tag。
 
 先提交并推送包含工作流及待发行代码的分支，再在目标提交上手动创建并推送 tag：
 

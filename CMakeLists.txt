@@ -40,6 +40,11 @@ target_link_libraries(diskman-cli PRIVATE diskman_core shell32)
 if(MSVC)
     target_compile_options(diskman-cli PRIVATE /utf-8)
 endif()
+if(MINGW)
+    # The CLI is a standalone tool (no Qt). Avoid depending on a runner's
+    # MinGW runtime DLLs, including the threading runtime.
+    target_link_options(diskman-cli PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
 
 if(DISKMAN_BUILD_DESKTOP)
     find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Concurrent)
