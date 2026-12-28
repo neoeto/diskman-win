@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.25)
 project(DiskMan VERSION 0.1.0 LANGUAGES CXX)
 
+set(DISKMAN_RELEASE_VERSION "${PROJECT_VERSION}" CACHE STRING "Display version for release builds")
+if(NOT DISKMAN_RELEASE_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$")
+    message(FATAL_ERROR "Invalid DISKMAN_RELEASE_VERSION: ${DISKMAN_RELEASE_VERSION}")
+endif()
+
 if(NOT WIN32)
     message(FATAL_ERROR "DiskMan currently targets Windows 10 and Windows 11.")
 endif()
@@ -62,6 +67,7 @@ if(DISKMAN_BUILD_DESKTOP)
             ui/qml/CleanupPage.qml
     )
     target_include_directories(DiskMan PRIVATE ui/models)
+    target_compile_definitions(DiskMan PRIVATE DISKMAN_RELEASE_VERSION="${DISKMAN_RELEASE_VERSION}")
     target_link_libraries(DiskMan PRIVATE diskman_core Qt6::Quick Qt6::QuickControls2 Qt6::Concurrent)
     if(MSVC)
         target_compile_options(DiskMan PRIVATE /utf-8)

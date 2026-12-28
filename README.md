@@ -44,6 +44,34 @@ $cmake = "D:\Qt\Tools\CMake_64\bin\cmake.exe"
 & "D:\Qt\6.12.1\mingw_64\bin\windeployqt.exe" --release --qmldir ui/qml build/qt-mingw-cleanup/DiskMan.exe
 ```
 
+### GitHub Release 自动发行
+
+工作流位于 `.github/workflows/release.yml`。仅在推送 `v*` 版本 tag 时触发（不随普通分支 push 触发），要求版本格式为 `v主版本.次版本.修订版本`，可附带预发行后缀，例如 `v0.2.0-beta.1`。
+
+先提交并推送包含工作流及待发行代码的分支，再在目标提交上手动创建并推送 tag：
+
+```powershell
+git tag -a v0.1.0 -m "DiskMan v0.1.0"
+git push origin v0.1.0
+```
+
+GitHub Actions 使用 Windows Server 2022 x64、Qt 6.8.3、配套 MinGW-w64 13.1、CMake/Ninja，自动执行 Release 编译、CTest、独立部署目录中的 CLI/桌面应用冒烟测试、ZIP 打包、SHA-256 校验和 GitHub Release 发布。版本号来自 tag，并显示在软件侧栏。带连字符后缀的版本标记为 Pre-release。
+
+发行附件示例：
+
+- `DiskMan-0.1.0-windows-x64.zip`：免安装发行包，完整解压后运行 `DiskMan.exe`；附带 `diskman-cli.exe`、Qt QML/插件及 MinGW 运行库。
+- `DiskMan-0.1.0-windows-x64.zip.sha256`：ZIP 的 SHA-256 校验文件。
+
+无需配置个人访问令牌；发布任务使用 GitHub 内置 `GITHUB_TOKEN` 且仅该任务具有 `contents: write` 权限（仓库或组织策略须允许 Actions 发布）。测试或部署失败不会进入发布任务。已存在的同名 Release 不会被覆盖；请使用新版本 tag，不要修改已发布的 tag。
+
+本地可复用打包脚本（需先完成 Release 构建，并将匹配的 MinGW 放到 PATH 前部）：
+
+```powershell
+./scripts/package-release.ps1 -BuildDirectory build/qt-mingw-cleanup -OutputDirectory out/release -Version 0.1.0 -QtRoot D:\Qt\6.12.1\mingw_64
+```
+
+打包版本应与构建时 `-DDISKMAN_RELEASE_VERSION` 一致。产物当前为未签名的 Windows x64 ZIP，而非安装程序；公开发行前应核对第三方库的许可证、对应源代码及再分发义务，并在目标 Windows 10/11 环境实际验证。
+
 ### 空间分析的统计口径
 
 - 默认使用 4 个工作线程，批量枚举文件元数据，不打开文件正文。

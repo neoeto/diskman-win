@@ -143,7 +143,7 @@ ApplicationWindow {
                     text: window.dark ? "切换浅色模式" : "切换深色模式"
                     onClicked: settings.darkMode = !settings.darkMode
                 }
-                Text { text: "DiskMan 0.1.0"; color: window.muted; font.pixelSize: 11; Layout.leftMargin: 12 }
+                Text { text: "DiskMan " + Qt.application.version; color: window.muted; font.pixelSize: 11; Layout.leftMargin: 12 }
             }
         }
         ColumnLayout {

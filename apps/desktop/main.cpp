@@ -44,7 +44,7 @@ int main(int argc, char* argv[]) {
     QGuiApplication app(argc, argv);
     app.setOrganizationName("DiskMan");
     app.setApplicationName("DiskMan");
-    app.setApplicationVersion("0.1.0");
+    app.setApplicationVersion(QString::fromLatin1(DISKMAN_RELEASE_VERSION));
     QQuickStyle::setStyle("Basic");
     const auto args = app.arguments();
     const bool cleanupSmoke = args.size() >= 2 && args[1] == "--cleanup-smoke";

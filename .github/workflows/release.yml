@@ -1,0 +1,105 @@
+name: Build Windows Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: ${{ !github.event.deleted }}
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - name: Validate version tag
+        run: |
+          if ($env:RELEASE_TAG -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$') {
+            throw 'Expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-prerelease'
+          }
+          "RELEASE_VERSION=$($env:RELEASE_TAG.Substring(1))" >> $env:GITHUB_ENV
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Qt and matching MinGW
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_mingw
+          tools: tools_mingw1310
+          cache: true
+
+      - name: Configure and build
+        run: |
+          $mingw = Join-Path (Split-Path (Split-Path $env:QT_ROOT_DIR)) 'Tools\mingw1310_64\bin'
+          $compiler = Join-Path $mingw 'g++.exe'
+          if (!(Test-Path -LiteralPath $compiler)) { throw "Missing Qt MinGW compiler: $compiler" }
+          $env:PATH = "$mingw;$env:PATH"
+          "$mingw" >> $env:GITHUB_PATH
+          cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release `
+            "-DCMAKE_CXX_COMPILER=$compiler" "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" `
+            "-DDISKMAN_RELEASE_VERSION=$env:RELEASE_VERSION" -DDISKMAN_BUILD_TESTS=ON -DDISKMAN_BUILD_DESKTOP=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run tests
+        run: ctest --test-dir build/release --output-on-failure --no-tests=error
+
+      - name: Deploy, smoke test and package
+        run: ./scripts/package-release.ps1 -BuildDirectory build/release -OutputDirectory out/release -Version $env:RELEASE_VERSION -QtRoot $env:QT_ROOT_DIR
+
+      - name: Upload release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: diskman-windows-x64
+          path: |
+            out/release/*.zip
+            out/release/*.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: diskman-windows-x64
+          path: release-assets
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          name="DiskMan-${version}-windows-x64"
+          cd release-assets
+          sha256sum --check "$name.zip.sha256"
+          flags=(--verify-tag --generate-notes --title "DiskMan $RELEASE_TAG")
+          if [[ "$version" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          # No overwriting existing releases or moving tags.
+          gh release create "$RELEASE_TAG" "$name.zip" "$name.zip.sha256" "${flags[@]}"
